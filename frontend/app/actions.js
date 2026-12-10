@@ -1,6 +1,6 @@
 // All data operations. Thin wrappers over the HTTP client that update the store.
 // Ported 1:1 from the legacy app.js so the backend contract is unchanged.
-import { store, setState, setOp, bump, navigate, apiFetch, apiJson, apiText, apiStream, apiUrl, slugify, toneFor, initials, loadWorldTabs, remapTabs, pruneTabs } from './core.js';
+import { store, setState, setOp, bump, navigate, openModal, apiFetch, apiJson, apiText, apiStream, apiUrl, slugify, toneFor, initials, loadWorldTabs, remapTabs, pruneTabs } from './core.js';
 import { togglePinned, movePinned, remapPaths } from './worldPrefs.js';
 import { remapFolderIcons } from './folderIcons.js';
 
@@ -47,7 +47,11 @@ export async function openCampaign(id) {
     if (vaultTree) pruneTabs(vaultTree.pages || []);
     if (campaign.vault_path) { loadVaultLinks(id); loadKindSchemas(id); loadAtlasMaps(id); loadTemplates(id); }
     navigate('campaign', { id });
-  } catch (e) { setState({ error: e.message, loading: false }); }
+  } catch (e) {
+    // store.error is only rendered on an empty library — say it where the user is.
+    setState({ error: e.message, loading: false });
+    setOp(`Couldn't open this world: ${e.message}`, 'err');
+  }
 }
 
 export async function refreshCampaignSessions() {
@@ -219,12 +223,21 @@ export function revealPath(path) {
 }
 
 // ── Vault pages ───────────────────────────────────────────────────
-// Native folder picker in the Tauri shell; null in browser-dev (path typed instead).
-export async function pickVaultFolder() {
+// Native folder picker in the Tauri shell; null when the user cancels. Without
+// the native dialog (browser dev) the path is typed into an in-app prompt — the
+// webview's window.prompt is unreliable, and a cancelled picker must not pop one.
+export async function pickVaultFolder(title = 'Choose a folder') {
   const dialog = window.__TAURI__?.dialog;
-  if (!dialog?.open) return null;
-  const picked = await dialog.open({ directory: true, multiple: false, title: 'Choose a vault folder' });
-  return typeof picked === 'string' ? picked : null;
+  if (dialog?.open) {
+    const picked = await dialog.open({ directory: true, multiple: false, title });
+    return typeof picked === 'string' ? picked : null;
+  }
+  return new Promise((resolve) => {
+    openModal('textPrompt', {
+      title, label: 'Absolute folder path', confirmLabel: 'Use folder',
+      onSubmit: (v) => resolve(v.trim()),
+    });
+  });
 }
 
 // Layout sniff for the New-World "open existing" preview. Null on any error
@@ -728,6 +741,8 @@ export async function deleteAtlasMap(mapId) {
 }
 
 // ── Sessions ──────────────────────────────────────────────────────
+// Resolves true once the session screen is showing, false if loading failed
+// (the error is already reported).
 export async function loadSession(id) {
   setState({ loading: true, error: null });
   try {
@@ -753,7 +768,12 @@ export async function loadSession(id) {
     setState({ session, campaign, transcripts: transcripts || [], summaries: summaries || [], summaryPreview, loading: false });
     if (loadErr) setOp(`Couldn't load this session's artifacts: ${loadErr.message}`, 'err');
     navigate('session', { id });
-  } catch (e) { setState({ error: e.message, loading: false }); }
+    return true;
+  } catch (e) {
+    setState({ error: e.message, loading: false });
+    setOp(`Couldn't open this session: ${e.message}`, 'err');
+    return false;
+  }
 }
 
 export async function createSession() {

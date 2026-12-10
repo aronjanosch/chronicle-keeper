@@ -26,7 +26,8 @@ function SessionRow({ s, onClick }) {
   // incomplete stage (burgundy) — mutually exclusive, StagePill renders current over complete.
   const up = !!s.has_tracks, t = !!s.has_transcription, sm = !!s.has_summary;
   const stages = [
-    { stage: 'upload', complete: up, current: !up },
+    // An imported transcript or a hand-written summary means no upload is pending.
+    { stage: 'upload', complete: up, current: !up && !t && !sm },
     { stage: 'transcribe', complete: t, current: up && !t },
     { stage: 'summarize', complete: sm, current: t && !sm },
   ];
@@ -74,11 +75,11 @@ export function SessionsScreen({ store }) {
     <div style=${{ background: 'var(--surface)', border: '1px solid var(--rule)', borderRadius: 8, overflow: 'hidden' }}>
       <div style=${{ padding: '14px 18px 10px', display: 'flex', alignItems: 'baseline', gap: 10, borderBottom: '1px solid var(--rule-soft)' }}>
         <h3 style=${{ fontFamily: 'var(--font-display)', fontSize: 17, fontWeight: 500, color: 'var(--ink)' }}>Sessions</h3>
-        <span style=${{ fontSize: 12, color: 'var(--ink-muted)' }}>· ${sessions.length} recorded</span>
+        <span style=${{ fontSize: 12, color: 'var(--ink-muted)' }}>· ${sessions.length}</span>
       </div>
       ${sessions.length
         ? sessions.map((s) => html`<${SessionRow} key=${s.session_id} s=${s} onClick=${() => loadSession(s.session_id)} />`)
-        : html`<${Empty} icon="scroll" title="No sessions yet">Upload a Craig recording to begin the first chronicle entry.</${Empty}>`}
+        : html`<${Empty} icon="scroll" title="No sessions yet">Add a past session — from a recording or from your notes — or prepare the next one.</${Empty}>`}
     </div>
   </${Shell}>`;
 }

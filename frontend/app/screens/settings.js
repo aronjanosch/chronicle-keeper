@@ -146,7 +146,7 @@ function CapabilitiesCard() {
       />
       <${CapabilityRow}
         label="Shell"
-        hint="run_command — a power escape-hatch for batch edits across the vault. Already asks before every run; this is a hard kill-switch on top."
+        hint="run_command — a power escape-hatch for batch edits across the world. Already asks before every run; this is a hard kill-switch on top."
         enabled=${cfg.keeper_tools_shell}
         onToggle=${() => flip('keeper_tools_shell')}
       />
@@ -385,8 +385,8 @@ export function SettingsScreen({ store }) {
           </${Row}>`}
         </${SettingsCard}>
 
-        <${SettingsCard} icon="sparkle" title="LLM providers" desc="Bring your own. Keys never leave this machine.">
-          <${Row} label="Default provider" hint="Pre-fills the Summarize screen.">
+        <${SettingsCard} icon="sparkle" title="LLM providers" desc="Bring your own. Keys are stored only on this machine.">
+          <${Row} label="Default provider" hint="Used for summaries, recaps, the Keeper and notes import unless you pick another.">
             <select value=${f.summary_provider} onChange=${(e) => set('summary_provider', e.target.value)} style=${inp({ width: 240, cursor: 'pointer' })}>
               ${providers.map((p) => html`<option key=${p.id} value=${p.id}>${p.name}</option>`)}
             </select>

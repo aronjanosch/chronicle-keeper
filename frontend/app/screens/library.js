@@ -22,7 +22,8 @@ function PartyAvatars({ players = [] }) {
 // Getting-started checklist: state-derived (each step checks real app state,
 // nothing is stored except the dismissal), auto-hides once every step is done.
 function GettingStarted({ store }) {
-  useEffect(() => { refreshOnboarding(); }, []);
+  // Re-check once the world list arrives: on first mount it may still be empty.
+  useEffect(() => { refreshOnboarding(); }, [store.campaigns.length]);
   const s = store.onboarding;
   const allDone = s && Object.values(s).every(Boolean);
   useEffect(() => { if (allDone) dismissOnboarding(); }, [allDone]);
@@ -33,7 +34,7 @@ function GettingStarted({ store }) {
     if (target) openCampaign(target.campaign_id).then(() => navigate('keeper', { id: target.campaign_id }));
   };
   const steps = [
-    { done: s.provider, label: 'Connect an AI', sub: 'Local Ollama, or any cloud key — it never leaves this machine', go: () => navigate('settings') },
+    { done: s.provider, label: 'Connect an AI', sub: 'Local Ollama, or a cloud API key (stored only on this machine)', go: () => navigate('settings') },
     { done: s.model, label: 'Get the local model', sub: 'gemma4:e2b · ~7.2 GB, runs fully on-device', go: () => openModal('provider', { id: 'ollama' }) },
     { done: s.keeper, label: 'Ask the Keeper', sub: 'Try it on the example world — it reads your pages to answer', go: goKeeper },
     { done: s.world, label: 'Create your own world', sub: 'The example is a sandbox; your chronicle starts here', go: () => navigate('newWorld') },
@@ -134,6 +135,9 @@ export function LibraryScreen({ store }) {
       ? html`<div style=${{ display: 'flex', justifyContent: 'center', padding: 60 }}><${Spinner} size=${22} /></div>`
       : html`<div style=${{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 16 }}>
           ${campaigns.map((c) => html`<${CampaignCard} key=${c.campaign_id} c=${c} />`)}
+          ${store.campaigns.length > 0 && campaigns.length === 0 && html`<div style=${{ gridColumn: 'span 2' }}>
+            <${Empty} icon="search" title="No matching world">No world name contains “${q}”.</${Empty}>
+          </div>`}
           ${store.campaigns.length === 0 && html`<div onClick=${() => navigate('newWorld')} style=${{
             background: 'transparent', border: '1.5px dashed var(--rule-strong)', borderRadius: 8, padding: 24,
             display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10,

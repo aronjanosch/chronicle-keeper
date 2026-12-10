@@ -28,6 +28,14 @@ function artifactSource(a) {
   return [a.provider, a.model].filter(Boolean).join(' / ');
 }
 
+// Where a transcript came from: the bundled engine runs locally, `import` is
+// a file the user brought, anything else is a cloud speech-to-text provider.
+function transcriptOrigin(provider) {
+  if (provider === 'sherpa') return 'on-device';
+  if (provider === 'import') return 'imported';
+  return 'cloud';
+}
+
 function SpeakerChip({ s, gms = [] }) {
   const ch = s.character_name || s.player_name || `track ${s.track_id}`;
   // A configured GM (primary or co-GM) counts even when the label is their own name.
@@ -286,8 +294,8 @@ export function SessionScreen({ store }) {
   const hasS = store.summaries.length > 0;
 
   const stages = [
-    { key: 'u', label: 'Recording', done: tracks.length > 0, current: tracks.length === 0 && !hasT && !hasS, detail: tracks.length ? `${tracks.length} track${tracks.length === 1 ? '' : 's'}` : 'No upload', meta: tracks.length ? '' : 'Upload a Craig ZIP' },
-    { key: 't', label: 'Transcribed', done: hasT, current: tracks.length > 0 && !hasT, detail: hasT ? `${store.transcripts[0].provider} / ${store.transcripts[0].model}` : 'Pending', meta: hasT ? 'on-device' : '' },
+    { key: 'u', label: 'Recording', done: tracks.length > 0, current: tracks.length === 0 && !hasT && !hasS, detail: tracks.length ? `${tracks.length} track${tracks.length === 1 ? '' : 's'}` : 'No upload', meta: tracks.length ? '' : 'Upload a recording' },
+    { key: 't', label: 'Transcribed', done: hasT, current: tracks.length > 0 && !hasT, detail: hasT ? artifactSource(store.transcripts[0]) : 'Pending', meta: hasT ? transcriptOrigin(store.transcripts[0].provider) : '' },
     { key: 's', label: 'Summarized', done: hasS, current: hasT && !hasS, detail: hasS ? artifactSource(store.summaries[0]) : 'Pending', meta: hasS ? fmtDateTime(store.summaries[0].created_at) : '' },
   ];
 

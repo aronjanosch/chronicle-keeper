@@ -863,7 +863,7 @@ export function PageScreen() {
   const savedChip = mode === 'edit' && html`<span style=${{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12,
     color: saveState === 'saved' ? 'var(--moss)' : 'var(--ink-muted)' }}>
     <${Icon} name=${saveState === 'saved' ? 'check' : 'feather'} size=${12} />
-    ${saveState === 'saving' ? 'Saving…' : saveState === 'dirty' ? 'Unsaved' : 'Saved to vault'}
+    ${saveState === 'saving' ? 'Saving…' : saveState === 'dirty' ? 'Unsaved' : 'Saved'}
   </span>`;
 
   const pageLeaf = page ? { path, title: page.title, kind: page.kind } : null;
@@ -883,7 +883,7 @@ export function PageScreen() {
       <${ModeToggle} mode=${mode} onChange=${changeMode} />
     </div>`}
     overflow=${pageLeaf ? [
-      { icon: 'pin', label: pinned ? 'Unpin from vault panel' : 'Pin to vault panel', onClick: () => togglePin(path) },
+      { icon: 'pin', label: pinned ? 'Unpin from Codex panel' : 'Pin to Codex panel', onClick: () => togglePin(path) },
       { icon: 'export', label: 'Export…', onClick: () => openExport({ page: pageLeaf, folderPath: dirOf(path) }) },
       { icon: 'edit', label: 'Rename', onClick: () => act.renamePage(pageLeaf) },
       { icon: 'folder', label: 'Move…', onClick: () => act.movePage(pageLeaf) },

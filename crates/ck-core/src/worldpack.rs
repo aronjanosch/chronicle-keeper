@@ -248,6 +248,10 @@ pub struct ExportOpts {
     pub folders: Option<Vec<String>>,
     #[serde(default)]
     pub include_atlas: bool,
+    /// Leave out GM-only pages and strip GM fields / secret callouts from the
+    /// rest — for a pack handed to players.
+    #[serde(default)]
+    pub leave_out_gm: bool,
 }
 
 /// The shareable slice of a world's config: kind schemas + calendar. Players,
@@ -328,8 +332,15 @@ pub fn export_pack(
         if page.kind.as_deref() == Some(crate::prep_page::KIND) || !in_folders(&page.path) {
             continue;
         }
-        let bytes = std::fs::read(codex.join(&page.path))
+        let mut bytes = std::fs::read(codex.join(&page.path))
             .map_err(|e| internal(&format!("read {}", page.path), e))?;
+        if opts.leave_out_gm {
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            if crate::gm::is_gm_page(&text) {
+                continue;
+            }
+            bytes = crate::gm::redact(&text).into_bytes();
+        }
         page_text.push_str(&String::from_utf8_lossy(&bytes));
         entries.push((format!("Codex/{}", page.path), Role::Page, bytes));
     }
@@ -1369,6 +1380,36 @@ mod tests {
             );
             put(src, &format!("Atlas/{id}.png"), &format!("ART-{id}"));
         }
+    }
+
+    #[test]
+    fn player_pack_leaves_out_gm_content() {
+        let root = tmp("export-gm");
+        let src = world(&root, "src");
+        put(&src, "Codex/NPCs/Ada.md", "---\nkind: npc\ntrue_loyalty: the cult\ngm_fields: [true_loyalty]\n---\nA smith.\n\n> [!secret]\n> She forges for the cult.\n");
+        put(
+            &src,
+            "Codex/Plots/Twist.md",
+            "---\ngm_only: true\n---\nThe king is dead.\n",
+        );
+        let mut o = opts("Players");
+        o.leave_out_gm = true;
+        let (zip, _) = export_pack(&src, &cfg_of(&src), &o).unwrap();
+        let pack = read_pack(&zip).unwrap();
+        assert!(!pack.files.contains_key("Codex/Plots/Twist.md"));
+        let ada = String::from_utf8(pack.files["Codex/NPCs/Ada.md"].clone()).unwrap();
+        assert!(ada.contains("A smith."));
+        assert!(
+            !ada.contains("cult"),
+            "GM field and secret callout must be gone: {ada}"
+        );
+
+        // Without the flag the GM's own pack keeps everything.
+        let (zip, _) = export_pack(&src, &cfg_of(&src), &opts("GM")).unwrap();
+        assert!(read_pack(&zip)
+            .unwrap()
+            .files
+            .contains_key("Codex/Plots/Twist.md"));
     }
 
     #[test]

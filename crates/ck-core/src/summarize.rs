@@ -63,10 +63,6 @@ async fn run_summarize(
             req.base_url.as_deref(),
         )?;
 
-        let language = cfg
-            .get("default_language")
-            .cloned()
-            .unwrap_or_else(|| "en".into());
         // Campaign codex glossary, passed into the prompt verbatim so the LLM can
         // recognize and correctly spell NPCs/places/items the ASR mangled.
         let campaign_id = session
@@ -77,6 +73,14 @@ async fn run_summarize(
         let campaign = campaign_id
             .as_deref()
             .and_then(|cid| campaigns::get_campaign(conn, cid).ok().flatten());
+        // Same precedence as recap, transcription and codex import: the world's
+        // language (which itself falls back to the global setting), then global.
+        let language = campaign
+            .as_ref()
+            .map(|c| c.default_language.clone())
+            .filter(|l| !l.trim().is_empty())
+            .or_else(|| cfg.get("default_language").cloned())
+            .unwrap_or_else(|| "en".into());
         // Codex freeform notes retired (Phase 2) — page `summary:` frontmatter
         // is the context source; richer injection lands with Phase 4.
         let codex_text = String::new();
@@ -218,29 +222,6 @@ async fn run_summarize(
         }
         Ok(())
     })?;
-
-    // Write summary.md for vault sessions (best-effort).
-    let session_path = session
-        .get("session_path")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if crate::session_files::is_vault_session_path(session_path) {
-        let campaign = session.get("campaign").cloned().unwrap_or_default();
-        let number = campaign.get("session_number").and_then(Value::as_i64);
-        let date = campaign.get("date").and_then(Value::as_str);
-        let title = campaign.get("title").and_then(Value::as_str);
-        let generated_at = crate::store::now();
-        let _ = crate::session_files::write_summary_md(
-            std::path::Path::new(session_path),
-            &summary_text,
-            number,
-            date,
-            title,
-            &resolved.provider,
-            &resolved.model,
-            &generated_at,
-        );
-    }
 
     Ok(SummarizeResponse {
         summary: summary_text,

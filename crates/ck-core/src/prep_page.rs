@@ -526,7 +526,10 @@ impl PrepPage {
     fn outcome_line(&self, from: usize, to: usize) -> Option<usize> {
         (from..to).find(|&i| {
             let l = self.lines[i].trim_start();
-            l.len() > 10 && l[..10].eq_ignore_ascii_case("> outcome:")
+            // `get`, not `[..10]`: byte 10 can fall inside a multi-byte char ("> Ideen für").
+            l.len() > 10
+                && l.get(..10)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("> outcome:"))
         })
     }
 
@@ -969,6 +972,15 @@ Free text.
         assert!(p.notes.contains("Intro line."));
         assert!(p.notes.contains("Loose scene note."));
         assert!(p.notes.contains("Free text."));
+    }
+
+    #[test]
+    fn multibyte_quote_line_does_not_panic() {
+        // "> Ideen f" is 9 bytes; "ü" straddles byte 10.
+        let src = "## Scenes\n### Markt\n> Ideen für die Gruppe\n";
+        let p = PrepPage::parse(src).read();
+        assert_eq!(p.cards.len(), 1);
+        assert!(p.cards[0].text.contains("Ideen für die Gruppe"));
     }
 
     #[test]

@@ -118,17 +118,28 @@ fn save_single_and_list(bytes: &[u8], filename: &str, session_path: &Path) -> Ap
     commit_and_list(&staging, session_path)
 }
 
+/// Remove every audio file under `dir`, recursing like `collect_audio` does
+/// (Craig zips nest tracks in folders), and drop subfolders left empty.
+/// Non-audio files (session.toml, transcript.md…) stay.
+fn remove_audio_tree(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            remove_audio_tree(&p);
+            let _ = std::fs::remove_dir(&p); // only succeeds when empty
+        } else if is_audio(&p) {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+}
+
 /// Commit: drop the prior audio, move the staged tree into place, and return
 /// the resulting track list sorted by filename.
 fn commit_and_list(staging: &Path, session_path: &Path) -> AppResult<Value> {
-    if let Ok(entries) = std::fs::read_dir(session_path) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if is_audio(&p) {
-                let _ = std::fs::remove_file(&p);
-            }
-        }
-    }
+    remove_audio_tree(session_path);
     move_tree(staging, session_path)?;
     let _ = std::fs::remove_dir_all(staging);
 
@@ -311,6 +322,26 @@ mod tests {
         assert_eq!(arr[0]["id"], "session");
         assert!(!base.join("a.flac").exists());
         assert!(!base.join("b.flac").exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reupload_clears_nested_tracks_but_keeps_session_files() {
+        let base = std::env::temp_dir().join(format!("ck_upload_nested_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("session.toml"), "number = 1\n").unwrap();
+
+        extract_and_list(&make_zip(&[("rec/a.flac", b"aaa")]), &base).unwrap();
+        assert!(base.join("rec/a.flac").exists());
+
+        let tracks = extract_and_list(&make_zip(&[("b.flac", b"bbb")]), &base).unwrap();
+        let arr = tracks.as_array().unwrap();
+        assert_eq!(arr.len(), 1, "old nested track must not survive: {arr:?}");
+        assert_eq!(arr[0]["filename"], "b.flac");
+        assert!(!base.join("rec").exists());
+        assert!(base.join("session.toml").exists());
 
         let _ = std::fs::remove_dir_all(&base);
     }

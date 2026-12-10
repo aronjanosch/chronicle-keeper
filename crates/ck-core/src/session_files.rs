@@ -96,6 +96,10 @@ pub struct SessionToml {
     pub transcript: ArtifactMeta,
     #[serde(default, rename = "track", skip_serializing_if = "Vec::is_empty")]
     pub tracks: Vec<TrackEntry>,
+    /// Keys this version doesn't know (hand-added, or from a newer app):
+    /// kept across read-modify-write, since the file is truth.
+    #[serde(flatten)]
+    pub extra: toml::Table,
 }
 
 impl SessionToml {
@@ -219,7 +223,12 @@ pub fn write_session_toml(
     speakers: &Value,
 ) -> std::io::Result<()> {
     let mut st = SessionToml::from_json_parts(number, title, date, language, tracks, speakers);
-    if let Ok(Some(existing)) = read_session_toml(session_path) {
+    // A file that exists but doesn't parse is the user's to fix: rewriting it
+    // from the DB-shaped parts would silently drop everything else in it.
+    let existing = read_session_toml(session_path)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+    if let Some(existing) = existing {
+        st.extra = existing.extra;
         st.id = existing.id;
         st.metadata = existing.metadata;
         st.notes = existing.notes;
@@ -346,6 +355,7 @@ mod tests {
                 character: "Lyra".into(),
                 pronouns: "she/her".into(),
             }],
+            extra: toml::toml! { recording_url = "https://example.invalid/r/7" },
         };
         write_session_toml_file(&dir, &st).unwrap();
         let back = read_session_toml(&dir).unwrap().unwrap();
@@ -367,6 +377,7 @@ mod tests {
         assert_eq!(back2.notes, st.notes);
         assert_eq!(back2.metadata, st.metadata);
         assert_eq!(back2.tracks[0].speaker, ""); // speakers cleared by empty map
+        assert_eq!(back2.extra, st.extra, "unknown keys must survive a rewrite");
         std::fs::remove_dir_all(&dir).ok();
     }
 

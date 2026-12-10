@@ -214,6 +214,13 @@ pub async fn move_entry(
 ) -> AppResult<Json<Value>> {
     let root = vault_root(&state, &campaign_id)?;
     let (world_root, _) = world_cfg(&state, &campaign_id)?;
+    // A page renamed without its extension would silently stop being a page
+    // (gone from the tree and index, links left dangling).
+    if req.from.ends_with(".md") != req.to.ends_with(".md") {
+        return Err(AppError::BadRequest(
+            "A page must keep the .md extension.".into(),
+        ));
+    }
     if req.from.ends_with(".md") && req.to.ends_with(".md") {
         move_page_cascade(&state, &root, &world_root, &req.from, &req.to)?;
     } else if vault::is_asset(std::path::Path::new(&req.from)) {
@@ -1054,11 +1061,20 @@ pub async fn enhance_pages(
                 }
             };
             let batch_results = parse_batch_response(&raw, &titles, folder_kind);
-            for ((rel, _, content), result) in chunk.iter().zip(batch_results) {
+            for ((rel, _, _), result) in chunk.iter().zip(batch_results) {
                 let outcome =
                     result.or_else(|| folder_kind.map(|k| (k.to_string(), String::new())));
                 if let Some((kind, summary)) = outcome {
-                    let updated = vault::set_frontmatter_fields(content, &kind, &summary);
+                    // The LLM call can take minutes: apply the fields to the page as
+                    // it is *now*, so edits made meanwhile aren't reverted. A page
+                    // that was moved away or already filled in is left alone.
+                    let Ok(current) = std::fs::read_to_string(root.join(rel)) else {
+                        continue;
+                    };
+                    if !vault::needs_frontmatter_enhance(&current) {
+                        continue;
+                    }
+                    let updated = vault::set_frontmatter_fields(&current, &kind, &summary);
                     if let Some(wr) = &world_root {
                         let _ = history::record(wr, &root, rel, "keeper");
                     }

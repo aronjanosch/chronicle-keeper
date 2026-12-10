@@ -322,7 +322,22 @@ pub fn move_entry(vault: &Path, from: &str, to: &str) -> AppResult<()> {
         return Err(AppError::NotFound(format!("Not found: {from}")));
     }
     if dst.exists() {
-        return Err(AppError::BadRequest(format!("Already exists: {to}")));
+        // On a case-insensitive filesystem (macOS, Windows) `Ulric.md` →
+        // `ulric.md` "exists" because it is the same file. Rename through a
+        // temporary name so the new casing actually lands.
+        let same_file = from != to
+            && matches!(
+                (src.canonicalize(), dst.canonicalize()),
+                (Ok(a), Ok(b)) if a == b
+            );
+        if !same_file {
+            return Err(AppError::BadRequest(format!("Already exists: {to}")));
+        }
+        let tmp = src.with_file_name(format!(".ck-rename-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::rename(&src, &tmp)
+            .and_then(|_| std::fs::rename(&tmp, &dst))
+            .map_err(|e| AppError::Internal(anyhow::anyhow!("rename: {e}")))?;
+        return Ok(());
     }
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent)
@@ -1695,6 +1710,23 @@ mod tests {
         assert_eq!(read.summary, "Elf haven.");
         assert_eq!(list_pages(&dir).unwrap().len(), 1);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn case_only_rename_changes_the_casing() {
+        let v = tmp_vault("case-rename");
+        std::fs::write(v.join("Ulric.md"), "x").unwrap();
+        move_entry(&v, "Ulric.md", "ulric.md").unwrap();
+        let names: Vec<String> = std::fs::read_dir(&v)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["ulric.md".to_string()]);
+        // A genuinely different existing file is still refused.
+        std::fs::write(v.join("Other.md"), "y").unwrap();
+        assert!(move_entry(&v, "ulric.md", "Other.md").is_err());
+        std::fs::remove_dir_all(&v).ok();
     }
 
     fn tmp_vault(tag: &str) -> PathBuf {

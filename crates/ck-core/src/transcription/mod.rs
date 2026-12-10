@@ -305,9 +305,12 @@ pub fn transcribe_tracks(
     let started = Instant::now();
     let total = tracks.len() as u64;
     let (workers, threads) = plan_workers(tracks.len(), model.ram_mb);
+    let loading = model::LoadGuard::new(model_dir);
     let recognizers = (0..workers)
         .map(|_| build_recognizer(model_dir, model, language, accelerator, threads))
-        .collect::<Result<Vec<_>>>()?;
+        .collect::<Result<Vec<_>>>();
+    loading.finish();
+    let recognizers = recognizers?;
     tracing::info!(
         "transcribing {} track(s) [model={}, provider={accelerator}, vad={}, {workers} worker(s) × {threads} thread(s)]",
         tracks.len(),

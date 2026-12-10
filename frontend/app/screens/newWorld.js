@@ -291,7 +291,7 @@ export function NewWorldScreen() {
                   <${Input} value=${f.default_language} onInput=${(v) => set('default_language', v)} placeholder="en" mono />
                 </${Field}>
               </div>
-              <${Field} label="Start session #" hint="First session number for this world.">
+              <${Field} label="Start session #" hint="Joining a campaign that is already running? Use the number of your next session.">
                 <${Input} type="number" value=${f.start} onInput=${(v) => set('start', v)} style=${{ width: 120 }} />
               </${Field}>
               <${Field} label="Players" hint="Tick GM for a co-GM or guest GM — their voice counts as narration, not player dialogue."><${PlayerRows} players=${f.players} onChange=${(p) => set('players', p)} /></${Field}>

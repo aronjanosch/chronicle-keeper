@@ -23,10 +23,15 @@ pub struct CampaignDetail {
     pub players: Value,
     pub extra_info: String,
     pub image: String,
+    /// Sigil colour; empty when never picked (the UI derives one).
+    pub tone: String,
     /// LLM-generated "story so far" narrative rollup (read-only, regenerate on demand).
     pub recap: String,
     /// When `recap` was last generated (local naive timestamp; empty if never).
     pub recap_updated_at: String,
+    /// Hand-written account of everything before the first recorded session
+    /// (for campaigns that were already running). Feeds the recap.
+    pub prologue: String,
     pub vault_path: Option<String>,
 }
 
@@ -224,6 +229,7 @@ pub struct CampaignUpdateRequest {
     pub players: Option<Value>,
     pub extra_info: Option<String>,
     pub image: Option<String>,
+    pub tone: Option<String>,
     pub next_session_number: Option<i64>,
 }
 

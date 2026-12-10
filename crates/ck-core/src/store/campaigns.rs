@@ -174,8 +174,10 @@ fn detail_from(root: &Path, cfg: &WorldConfig, fallback_lang: &str) -> CampaignD
         players: players_value(&cfg.players),
         extra_info: cfg.extra_info.clone(),
         image: cfg.image.clone(),
+        tone: cfg.tone.clone(),
         recap,
         recap_updated_at,
+        prologue: world_config::read_prologue(root),
         vault_path: Some(cfg.codex_dir(root).to_string_lossy().to_string()),
     }
 }
@@ -326,6 +328,9 @@ pub fn update_campaign(
     if let Some(v) = &req.image {
         cfg.image = v.trim().to_string();
     }
+    if let Some(v) = &req.tone {
+        cfg.tone = v.trim().to_string();
+    }
     if let Some(n) = req.next_session_number {
         cfg.start_session_number = n;
     }
@@ -365,6 +370,12 @@ pub fn set_recap(conn: &Connection, campaign_id: &str, recap: &str) -> AppResult
     let ts = now();
     world_config::write_recap(&root, recap, &ts)?;
     Ok(ts)
+}
+
+pub fn set_prologue(conn: &Connection, campaign_id: &str, text: &str) -> AppResult<()> {
+    let root = world_root_for_id(conn, campaign_id)?
+        .ok_or_else(|| AppError::NotFound(format!("Campaign not found: {campaign_id}")))?;
+    world_config::write_prologue(&root, text)
 }
 
 /// Next free session number, derived from the `Sessions/` folders (`MAX + 1`);

@@ -195,6 +195,48 @@ pub fn update_summary(
         .ok_or_else(|| AppError::Internal(anyhow::anyhow!("summary vanished after write")))
 }
 
+/// Save a summary written by hand (a past session kept as notes, no
+/// recording). Refuses to overwrite: an existing summary is edited with
+/// [`update_summary`] so a generated one is never clobbered by accident.
+pub fn create_manual_summary(
+    conn: &Connection,
+    session_id: &str,
+    content: &str,
+) -> AppResult<ArtifactInfo> {
+    let content = content.trim();
+    if content.is_empty() {
+        return Err(AppError::BadRequest("The summary is empty.".into()));
+    }
+    let dir = session_dir(conn, session_id)?;
+    if file_of(&dir, "summary")
+        .metadata()
+        .map(|m| m.len() > 0)
+        .unwrap_or(false)
+    {
+        return Err(AppError::BadRequest(
+            "This session already has a summary — edit it instead.".into(),
+        ));
+    }
+    let st = session_files::read_session_toml(&dir)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let now = crate::store::now();
+    session_files::write_summary_md(
+        &dir,
+        content,
+        st.number,
+        st.date.as_deref(),
+        st.title.as_deref(),
+        "manual",
+        "",
+        &now,
+    )
+    .map_err(|e| AppError::Internal(anyhow::anyhow!("write summary.md: {e}")))?;
+    info_for(&dir, session_id, "summary")
+        .ok_or_else(|| AppError::Internal(anyhow::anyhow!("summary vanished after write")))
+}
+
 /// 0 or 1 synthetic artifacts per kind (the file either exists or doesn't).
 pub fn list_artifacts(
     conn: &Connection,

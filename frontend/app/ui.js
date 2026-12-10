@@ -452,9 +452,11 @@ export function Input({ value, onInput, placeholder, type = 'text', mono, style 
     style=${{ ...fieldBox, fontFamily: mono ? 'var(--font-mono)' : 'inherit', ...style }} ...${rest} />`;
 }
 export function Textarea({ value, onInput, placeholder, rows = 4, style = {} }) {
-  return html`<textarea rows=${rows} placeholder=${placeholder}
+  // `value` as a prop, not as children: children only seed the default value,
+  // so text set programmatically after the user typed (e.g. a loaded file) never showed.
+  return html`<textarea rows=${rows} placeholder=${placeholder} value=${value ?? ''}
     onInput=${(e) => onInput && onInput(e.target.value)}
-    style=${{ ...fieldBox, resize: 'vertical', lineHeight: 1.45, ...style }}>${value ?? ''}</textarea>`;
+    style=${{ ...fieldBox, resize: 'vertical', lineHeight: 1.45, ...style }}></textarea>`;
 }
 export function Select({ value, onChange, options, style = {} }) {
   // options: [{value,label}]

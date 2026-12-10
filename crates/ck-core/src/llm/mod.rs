@@ -78,17 +78,16 @@ pub static REGISTRY: &[Provider] = &[
         name: "OpenAI",
         needs_key: true,
         default_api_base: Some("https://api.openai.com/v1"),
+        // Only gpt-6-luna can call the Keeper's tools over chat/completions
+        // (with reasoning_effort "none"); terra/sol/astra require the
+        // Responses API for tools, so the Keeper falls back to grounded mode.
         models: &[
-            "gpt-4.1",
-            "gpt-4.1-mini",
-            "gpt-4.1-nano",
-            "gpt-4o",
-            "gpt-4o-mini",
-            "o3",
-            "o3-mini",
-            "o4-mini",
+            "gpt-6-luna",
+            "gpt-6.1-terra",
+            "gpt-6.2-sol",
+            "gpt-6.2-astra",
         ],
-        default_model: "gpt-4.1-mini",
+        default_model: "gpt-6-luna",
         transport: Transport::OpenAiCompat,
     },
     Provider {
@@ -97,11 +96,13 @@ pub static REGISTRY: &[Provider] = &[
         needs_key: true,
         default_api_base: Some("https://api.anthropic.com"),
         models: &[
+            "claude-sonnet-5-5",
+            "claude-opus-5-5",
+            "claude-haiku-5-5",
+            "claude-fable-5-2",
             "claude-opus-4-8",
-            "claude-sonnet-4-6",
-            "claude-haiku-4-5-20251001",
         ],
-        default_model: "claude-sonnet-4-6",
+        default_model: "claude-sonnet-5-5",
         transport: Transport::Anthropic,
     },
     Provider {
@@ -122,12 +123,12 @@ pub static REGISTRY: &[Provider] = &[
         needs_key: true,
         default_api_base: Some("https://generativelanguage.googleapis.com/v1beta/openai"),
         models: &[
-            "gemini-2.5-flash",
-            "gemini-2.5-pro",
-            "gemini-2.0-flash",
-            "gemini-2.0-flash-lite",
+            "gemini-4-neon",
+            "gemini-4-carbon",
+            "gemini-4-hydrogen",
+            "gemini-3.5-flash-lite",
         ],
-        default_model: "gemini-2.5-flash",
+        default_model: "gemini-4-neon",
         transport: Transport::OpenAiCompat,
     },
     Provider {
@@ -135,8 +136,8 @@ pub static REGISTRY: &[Provider] = &[
         name: "MiniMax",
         needs_key: true,
         default_api_base: Some("https://api.minimax.io/v1"),
-        models: &["MiniMax-M1", "MiniMax-Text-01"],
-        default_model: "MiniMax-M1",
+        models: &["MiniMax-M4", "MiniMax-M3.1-Flash"],
+        default_model: "MiniMax-M4",
         transport: Transport::OpenAiCompat,
     },
     Provider {
@@ -144,13 +145,8 @@ pub static REGISTRY: &[Provider] = &[
         name: "Groq",
         needs_key: true,
         default_api_base: Some("https://api.groq.com/openai/v1"),
-        models: &[
-            "llama-3.3-70b-versatile",
-            "llama-3.1-8b-instant",
-            "gemma2-9b-it",
-            "mixtral-8x7b-32768",
-        ],
-        default_model: "llama-3.3-70b-versatile",
+        models: &["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
+        default_model: "openai/gpt-oss-120b",
         transport: Transport::OpenAiCompat,
     },
     Provider {
@@ -158,13 +154,8 @@ pub static REGISTRY: &[Provider] = &[
         name: "Mistral",
         needs_key: true,
         default_api_base: Some("https://api.mistral.ai/v1"),
-        models: &[
-            "mistral-large-latest",
-            "mistral-small-latest",
-            "mistral-medium-latest",
-            "codestral-latest",
-        ],
-        default_model: "mistral-large-latest",
+        models: &["mistral-large-4-0", "mistral-small-latest"],
+        default_model: "mistral-large-4-0",
         transport: Transport::OpenAiCompat,
     },
     Provider {
@@ -172,8 +163,8 @@ pub static REGISTRY: &[Provider] = &[
         name: "DeepSeek",
         needs_key: true,
         default_api_base: Some("https://api.deepseek.com/v1"),
-        models: &["deepseek-chat", "deepseek-reasoner"],
-        default_model: "deepseek-chat",
+        models: &["deepseek-flash", "deepseek-v4-pro"],
+        default_model: "deepseek-flash",
         transport: Transport::OpenAiCompat,
     },
     Provider {
@@ -181,12 +172,16 @@ pub static REGISTRY: &[Provider] = &[
         name: "Together AI",
         needs_key: true,
         default_api_base: Some("https://api.together.xyz/v1"),
+        // Qwen ids on Together are passthrough models that need zero data
+        // retention off and streaming, so none are suggested here.
         models: &[
-            "meta-llama/Llama-3.3-70B-Instruct-Turbo",
-            "Qwen/Qwen2.5-72B-Instruct-Turbo",
-            "mistralai/Mixtral-8x7B-Instruct-v0.1",
+            "zai-org/GLM-5.3-Flash",
+            "deepseek-ai/DeepSeek-V4.1-Flash",
+            "MiniMaxAI/MiniMax-M3.1-Flash",
+            "zai-org/GLM-5.3",
+            "moonshotai/Kimi-K3.1-Pro",
         ],
-        default_model: "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+        default_model: "zai-org/GLM-5.3-Flash",
         transport: Transport::OpenAiCompat,
     },
     Provider {

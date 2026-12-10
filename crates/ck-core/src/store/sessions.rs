@@ -91,6 +91,31 @@ fn ensure_id(dir: &Path, st: &mut SessionToml) {
     }
 }
 
+/// Every readable session of a world, in session-number order, each with an
+/// id. A folder copied in the file manager carries its original's id; the
+/// later copy gets a fresh one so the two never resolve to the same session
+/// (opening or deleting the copy used to act on the original).
+fn world_sessions(world_root: &Path) -> Vec<(PathBuf, SessionToml)> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for dir in session_dirs(world_root) {
+        let Some(mut st) = toml_of(&dir) else {
+            continue;
+        };
+        ensure_id(&dir, &mut st);
+        if let Some(id) = st.id.clone() {
+            if !seen.insert(id) {
+                let fresh = Uuid::new_v4().to_string();
+                st.id = Some(fresh.clone());
+                let _ = session_files::write_session_toml_file(&dir, &st);
+                seen.insert(fresh);
+            }
+        }
+        out.push((dir, st));
+    }
+    out
+}
+
 pub(crate) fn locate(conn: &Connection, session_id: &str) -> AppResult<Option<SessionLoc>> {
     if session_id.is_empty()
         || session_id.contains(['/', '\\'])
@@ -116,11 +141,7 @@ pub(crate) fn locate(conn: &Connection, session_id: &str) -> AppResult<Option<Se
         }));
     }
     for (root, cfg) in campaigns::worlds(conn)? {
-        for dir in session_dirs(&root) {
-            let Some(mut st) = toml_of(&dir) else {
-                continue;
-            };
-            ensure_id(&dir, &mut st);
+        for (dir, st) in world_sessions(&root) {
             if st.id.as_deref() == Some(session_id) {
                 return Ok(Some(SessionLoc {
                     dir,
@@ -268,13 +289,9 @@ pub fn list_campaign_sessions(
     let Some(root) = campaigns::world_root_for_id(conn, campaign_id)? else {
         return Ok(Vec::new());
     };
-    let mut out: Vec<CampaignSessionInfo> = session_dirs(&root)
+    let mut out: Vec<CampaignSessionInfo> = world_sessions(&root)
         .iter()
-        .filter_map(|dir| {
-            let mut st = toml_of(dir)?;
-            ensure_id(dir, &mut st);
-            Some(campaign_session_info(dir, &st))
-        })
+        .map(|(dir, st)| campaign_session_info(dir, st))
         .collect();
     out.sort_by_key(|s| std::cmp::Reverse(s.session_number));
     Ok(out)
@@ -291,14 +308,10 @@ pub fn world_dated_session_rows(
         return Ok(Vec::new());
     };
     let mut out = Vec::new();
-    for dir in session_dirs(&root) {
-        let Some(mut st) = toml_of(&dir) else {
-            continue;
-        };
+    for (_, st) in world_sessions(&root) {
         let Some(wd) = st.world_date.clone().filter(|s| !s.trim().is_empty()) else {
             continue;
         };
-        ensure_id(&dir, &mut st);
         let title = st
             .title
             .clone()
@@ -328,11 +341,7 @@ pub fn list_sessions(conn: &Connection) -> AppResult<Vec<SessionInfo>> {
         });
     };
     for (root, _) in campaigns::worlds(conn)? {
-        for dir in session_dirs(&root) {
-            let Some(mut st) = toml_of(&dir) else {
-                continue;
-            };
-            ensure_id(&dir, &mut st);
+        for (dir, st) in world_sessions(&root) {
             push(&dir, &st);
         }
     }
@@ -650,6 +659,38 @@ mod tests {
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, vec!["001", "002", "999", "1000", "notes"]);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn copied_session_folder_gets_its_own_id() {
+        let root = std::env::temp_dir().join(format!("ck-dupid-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        for n in ["003", "004"] {
+            let d = root.join("Sessions").join(n);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(
+                session_files::session_toml_path(&d),
+                "id = \"same\"\ntitle = \"Heist\"\n",
+            )
+            .unwrap();
+        }
+        let ids: Vec<String> = world_sessions(&root)
+            .into_iter()
+            .map(|(_, st)| st.id.unwrap())
+            .collect();
+        assert_eq!(ids[0], "same", "the lower-numbered original keeps its id");
+        assert_ne!(ids[1], "same");
+        // The new id is persisted, and the rest of the file survives.
+        let again: Vec<String> = world_sessions(&root)
+            .into_iter()
+            .map(|(_, st)| st.id.unwrap())
+            .collect();
+        assert_eq!(ids, again);
+        let copy =
+            std::fs::read_to_string(session_files::session_toml_path(&root.join("Sessions/004")))
+                .unwrap();
+        assert!(copy.contains("Heist"));
         std::fs::remove_dir_all(&root).ok();
     }
 

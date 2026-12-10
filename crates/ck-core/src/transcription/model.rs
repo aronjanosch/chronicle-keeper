@@ -10,9 +10,9 @@ use crate::paths::Paths;
 use crate::state::ModelProgress;
 
 const VAD_MODEL_NAME: &str = "silero_vad.onnx";
-/// Present in a model dir while onnxruntime loads it. onnxruntime throws C++
-/// exceptions on a corrupt model, which abort the whole process (Rust cannot
-/// catch them), so a leftover marker is the only trace of a crashed load.
+/// Present in a model dir from the start of a load until it succeeds. A
+/// leftover marker means the last load failed, either cleanly or by taking the
+/// process down, so [`ensure`] replaces the model.
 const LOADING_MARKER: &str = ".loading";
 const VAD_MODEL_URL: &str =
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx";
@@ -34,9 +34,9 @@ pub async fn ensure(
     progress: &Arc<Mutex<ModelProgress>>,
 ) -> Result<PathBuf> {
     let dir = model_dir(paths, model);
-    if load_crashed(&dir) {
+    if load_failed(&dir) {
         tracing::warn!(
-            "{} crashed the previous run while loading; discarding it and downloading again",
+            "{} failed to load last time; discarding it and downloading again",
             dir.display()
         );
         std::fs::remove_dir_all(&dir)
@@ -126,7 +126,7 @@ async fn download(url: &str, dest: &Path, progress: &Arc<Mutex<ModelProgress>>) 
 /// Extract `archive` into a staging dir next to the final one and move the
 /// model into place only once all its files are there. An interrupted
 /// extraction used to leave truncated files behind that still passed
-/// [`is_present`] and crashed onnxruntime on every later load.
+/// [`is_present`] and failed (or crashed onnxruntime) on every later load.
 fn install_archive(archive: &Path, models_root: &Path, model: &AsrModel) -> Result<()> {
     let staging = models_root.join(format!(".staging-{}", model.id));
     if staging.exists() {
@@ -152,13 +152,12 @@ fn install_archive(archive: &Path, models_root: &Path, model: &AsrModel) -> Resu
 }
 
 /// Model dirs this process is loading right now, so a concurrent run does not
-/// mistake a live marker for one left by a crash.
+/// mistake a live marker for one left by a failed load.
 static ACTIVE_LOADS: LazyLock<Mutex<HashMap<PathBuf, usize>>> = LazyLock::new(Default::default);
 
-/// Marks `dir` as loading until [`LoadGuard::finish`]. The marker is removed
-/// only there, never on drop alone: a C++ exception unwinds through Rust frames
-/// (running destructors) before the runtime aborts, so a drop without `finish`
-/// means the load blew up and the marker must survive for [`ensure`] to see.
+/// Marks `dir` as loading until [`LoadGuard::finish`]. Dropping the guard
+/// without `finish` (an error, or unwinding from a C++ exception, which runs
+/// Rust destructors before the runtime aborts) keeps the marker on disk.
 pub struct LoadGuard {
     dir: PathBuf,
     finished: bool,
@@ -180,7 +179,7 @@ impl LoadGuard {
         }
     }
 
-    /// The load returned control to Rust, successfully or with a clean error.
+    /// The model loaded successfully.
     pub fn finish(mut self) {
         self.finished = true;
     }
@@ -203,8 +202,8 @@ impl Drop for LoadGuard {
 }
 
 /// True when `dir` carries a load marker that no load in this process owns,
-/// i.e. an earlier run died while onnxruntime was reading this model.
-fn load_crashed(dir: &Path) -> bool {
+/// i.e. an earlier load of this model failed or crashed.
+fn load_failed(dir: &Path) -> bool {
     dir.join(LOADING_MARKER).exists() && !ACTIVE_LOADS.lock().unwrap().contains_key(dir)
 }
 
@@ -277,17 +276,17 @@ mod tests {
         let dir = temp("marker-clean");
         LoadGuard::new(&dir).finish();
         assert!(!dir.join(LOADING_MARKER).exists());
-        assert!(!load_crashed(&dir));
+        assert!(!load_failed(&dir));
     }
 
     #[test]
-    fn unfinished_load_leaves_a_marker_that_counts_as_crash() {
+    fn unfinished_load_leaves_a_marker_that_counts_as_failed() {
         let dir = temp("marker-crash");
         let guard = LoadGuard::new(&dir);
-        assert!(!load_crashed(&dir), "a load still running is not a crash");
+        assert!(!load_failed(&dir), "a load still running has not failed");
 
-        // Unwinding from a foreign exception drops the guard without finish().
+        // A failed load (or unwinding from a C++ exception) skips finish().
         drop(guard);
-        assert!(load_crashed(&dir));
+        assert!(load_failed(&dir));
     }
 }

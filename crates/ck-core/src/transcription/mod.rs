@@ -214,7 +214,12 @@ fn transcribe_vad(
     label: &str,
     watch: &Watch,
 ) -> Option<Vec<Segment>> {
-    let vad = build_vad(vad_model, max_speech_secs)?;
+    let Some(vad) = build_vad(vad_model, max_speech_secs) else {
+        // Most likely a damaged file; drop it so the next run fetches it again.
+        tracing::warn!("VAD model failed to load; removing it and using fixed-window chunking");
+        let _ = std::fs::remove_file(vad_model);
+        return None;
+    };
     let mut segments = Vec::new();
     let drain = |vad: &VoiceActivityDetector, segments: &mut Vec<Segment>| {
         while let Some(seg) = vad.front() {
@@ -308,9 +313,12 @@ pub fn transcribe_tracks(
     let loading = model::LoadGuard::new(model_dir);
     let recognizers = (0..workers)
         .map(|_| build_recognizer(model_dir, model, language, accelerator, threads))
-        .collect::<Result<Vec<_>>>();
+        .collect::<Result<Vec<_>>>()
+        .context(
+            "could not load the transcription model; it is probably damaged and will be \
+             downloaded again on the next attempt",
+        )?;
     loading.finish();
-    let recognizers = recognizers?;
     tracing::info!(
         "transcribing {} track(s) [model={}, provider={accelerator}, vad={}, {workers} worker(s) × {threads} thread(s)]",
         tracks.len(),

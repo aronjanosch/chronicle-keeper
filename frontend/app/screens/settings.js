@@ -281,7 +281,7 @@ function TranscriptionCard({ f, set }) {
       </select>
     </${Row}>
     ${!isCloud && html`
-    <${Row} label="Model" hint="Parakeet v3 is quantised (int8) but covers 25 languages. The fp16/fp32 entries carry full-precision weights at the cost of size, speed and language coverage.">
+    <${Row} label="Model" hint="Parakeet Ultra and v3 are quantised (int8) but cover 25 languages. The fp16/fp32 entries carry full-precision weights at the cost of size, speed and language coverage.">
       <select value=${f.transcription_model || native?.default_model} onChange=${(e) => set('transcription_model', e.target.value)} style=${inp({ width: 460, cursor: 'pointer' })}>
         ${(native?.models || []).map((m) => html`<option key=${m.id} value=${m.id}>${m.name} · ${m.precision} · ${m.languages} · ${m.download_mb} MB${m.downloaded ? ' ✓' : ''}</option>`)}
       </select>

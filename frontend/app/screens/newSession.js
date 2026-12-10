@@ -214,7 +214,7 @@ export function NewSessionScreen({ store }) {
             <div style=${{ width: 34, height: 34, flex: '0 0 auto', borderRadius: 8, background: 'var(--paper-deep)', border: '1px solid var(--rule)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--ink-faint)' }}><${Icon} name="upload" size=${15} /></div>
             <div style=${{ flex: 1, minWidth: 0 }}>
               <div style=${{ fontFamily: 'var(--font-display)', fontSize: 14, fontWeight: 500, color: 'var(--ink-soft)' }}>Attach a recording later</div>
-              <div style=${{ fontSize: 12, color: 'var(--ink-muted)', fontStyle: 'italic', fontFamily: 'var(--font-display)' }}>Optional — you can prepare now and record whenever. Import a transcript from Record later too.</div>
+              <div style=${{ fontSize: 12, color: 'var(--ink-muted)', fontStyle: 'italic', fontFamily: 'var(--font-display)' }}>Optional — prepare now and add the recording whenever, or import a transcript later from the session's ⋯ menu.</div>
             </div>
             <${Btn} kind="ghost" size="sm" disabled=${uploading} onClick=${() => fileRef.current?.click()}>${uploading ? 'Unpacking…' : 'Choose file'}</${Btn}>
             <input ref=${fileRef} type="file" accept=".zip,.flac,.wav,.mp3,.m4a,.ogg" style=${{ display: 'none' }} onChange=${onFile} disabled=${uploading} />
@@ -223,6 +223,7 @@ export function NewSessionScreen({ store }) {
             ${uploading ? html`<${Spinner} size=${22} />` : html`<div style=${{ width: 44, height: 44, borderRadius: 8, background: 'var(--paper-deep)', border: '1px solid var(--rule)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--burgundy)' }}><${Icon} name="upload" size=${18} /></div>`}
             <div style=${{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 500, color: 'var(--ink-soft)' }}>${uploading ? 'Unpacking recording…' : 'Drop a recording'}</div>
             <div style=${{ fontSize: 12.5, color: 'var(--ink-muted)', fontStyle: 'italic', fontFamily: 'var(--font-display)' }}>A Craig Bot .zip with one track per speaker, or a single audio file (flac, wav, mp3, m4a, ogg).</div>
+            <div style=${{ fontSize: 12, color: 'var(--ink-faint)', maxWidth: 420 }}>Only have written notes for this session? Choose <strong>Save without recording</strong>, then write its summary on the session page.</div>
             <input ref=${fileRef} type="file" accept=".zip,.flac,.wav,.mp3,.m4a,.ogg" style=${{ display: 'none' }} onChange=${onFile} disabled=${uploading} />
           </div>`) : html`
           <div style=${{ display: 'flex', alignItems: 'center', gap: 14, padding: '14px 16px', background: 'var(--moss-50)', border: '1px solid rgba(74,93,58,.22)', borderRadius: 8, marginBottom: 16 }}>

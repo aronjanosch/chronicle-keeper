@@ -17,7 +17,7 @@ export async function loadCampaigns() {
 }
 
 function decorateCampaign(c) {
-  return { ...c, sigil: initials(c.name).slice(0, 1), tone: toneFor(c.campaign_id || c.name) };
+  return { ...c, sigil: initials(c.name).slice(0, 1), tone: c.tone || toneFor(c.campaign_id || c.name) };
 }
 
 export async function openCampaign(id) {
@@ -80,7 +80,7 @@ export async function createCampaign(form) {
   await apiJson(`/campaigns/${id}`, 'PUT', {
     name: form.name, system: form.system, setting: form.setting,
     default_language: form.default_language, gm: form.gm, gm_pronouns: form.gm_pronouns,
-    players: form.players, extra_info: form.extra_info,
+    players: form.players, extra_info: form.extra_info, tone: form.tone || '',
   });
   if (form.genre) await applyGenrePack(id, form.genre);
   await loadCampaigns();
@@ -135,8 +135,16 @@ export async function updateCampaign(patch) {
   await loadCampaigns();
 }
 
-// Build/rebuild the campaign "story so far" recap from existing session
-// summaries (one LLM call, server-side). Updates the loaded campaign in place.
+// The hand-written "before Chronicle Keeper" prologue; empty text clears it.
+export async function savePrologue(text) {
+  const id = store.campaign?.campaign_id;
+  if (!id) return;
+  const r = await apiJson(`/campaigns/${id}/prologue`, 'PUT', { text });
+  setState({ campaign: { ...store.campaign, prologue: r.prologue } });
+}
+
+// Build/rebuild the campaign "story so far" recap from the prologue and the
+// session summaries (one LLM call, server-side). Updates the campaign in place.
 export async function generateRecap() {
   const id = store.campaign?.campaign_id;
   if (!id) return;
@@ -790,6 +798,15 @@ export async function saveSummaryEdit(artifactId, content) {
   if (!sid) return;
   await apiJson(`/sessions/${sid}/summaries/${artifactId}`, 'PUT', { content });
   await loadSession(sid);
+}
+
+// A summary written by hand — a past session kept as notes, no recording.
+export async function createManualSummary(content) {
+  const sid = store.session?.session_id;
+  if (!sid) return;
+  await apiJson(`/sessions/${sid}/summaries`, 'POST', { content });
+  await loadSession(sid);
+  await refreshCampaignSessions();
 }
 
 export async function deleteArtifact(kind, artifactId) {

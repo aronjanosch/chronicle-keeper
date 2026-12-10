@@ -1,7 +1,7 @@
 // Screen 02 — Campaign Overview. Hero + party + codex teaser + sessions list.
 import { html, useState, useEffect } from '../../vendor/htm-preact-standalone.mjs';
 import { navigate, openModal, fmtDate, fmtDateTime, toneFor } from '../core.js';
-import { deleteCampaign, generateRecap, revealPath, refreshCampaignSessions, backupWorld } from '../actions.js';
+import { deleteCampaign, generateRecap, savePrologue, revealPath, refreshCampaignSessions, backupWorld } from '../actions.js';
 import { Shell, Sidebar, Topbar } from '../shell.js';
 import { Icon, Avatar, Btn, StagePill, Empty, Markdown, Menu } from '../ui.js';
 import { KINDS, iconForKind } from './codex.js';
@@ -11,10 +11,40 @@ import { UnfinishedCard } from '../unfinished.js';
 // the whole page down; we clamp + fade and offer an Expand toggle.
 const RECAP_COLLAPSED_MAX = 180;
 
+// The hand-written prologue: everything that happened before the table started
+// using Chronicle Keeper. Pasted as-is (any shape); the recap and Keeper read it.
+export function editPrologue(campaign) {
+  openModal('longText', {
+    title: 'What happened before',
+    intro: html`For a campaign that was already running: write or paste what happened so far, in whatever
+      shape your notes are in — by session, by place, bullet points. It is kept exactly as written and
+      becomes the start of <em>The Story So Far</em>; the Keeper reads it too. To turn the people and
+      places in it into Codex pages, use <strong>Codex → Import notes with AI</strong> as well.`,
+    initial: campaign.prologue || '',
+    placeholder: '## Neverwinter\nWe arrived as caravan guards and…',
+    allowEmpty: true,
+    onSubmit: savePrologue,
+  });
+}
+
+function PrologueStrip({ campaign }) {
+  const prologue = (campaign.prologue || '').trim();
+  const words = prologue ? prologue.split(/\s+/).length : 0;
+  return html`<div style=${{ padding: '8px 18px', display: 'flex', alignItems: 'center', gap: 8, borderBottom: '1px solid var(--rule-soft)', background: 'var(--paper)', fontSize: 12.5, color: 'var(--ink-muted)' }}>
+    <${Icon} name="scroll" size=${12} />
+    ${prologue
+      ? html`<span><strong style=${{ fontWeight: 600, color: 'var(--ink-soft)' }}>Before the recorded sessions</strong> · ${words} words of your own notes</span>`
+      : html`<span>Joined mid-campaign? Add what happened before your first recorded session.</span>`}
+    <span style=${{ flex: 1 }} />
+    <${Btn} kind="ghost" size="sm" icon=${prologue ? 'edit' : 'plus'} onClick=${() => editPrologue(campaign)}>${prologue ? 'Edit' : 'Add'}</${Btn}>
+  </div>`;
+}
+
 function StorySoFar({ campaign, sessions }) {
   const [expanded, setExpanded] = useState(false);
   const recap = (campaign.recap || '').trim();
-  const canBuild = sessions.some((s) => s.has_summary);
+  const hasPrologue = !!(campaign.prologue || '').trim();
+  const canBuild = hasPrologue || sessions.some((s) => s.has_summary);
   return html`<div style=${{ background: 'var(--surface)', border: '1px solid var(--rule)', borderRadius: 8, overflow: 'hidden', marginBottom: 24 }}>
     <div style=${{ padding: '14px 18px 12px', display: 'flex', alignItems: 'baseline', gap: 10, borderBottom: '1px solid var(--rule-soft)' }}>
       <h3 style=${{ fontFamily: 'var(--font-display)', fontSize: 17, fontWeight: 500, color: 'var(--ink)' }}>The Story So Far</h3>
@@ -22,9 +52,10 @@ function StorySoFar({ campaign, sessions }) {
       <span style=${{ flex: 1 }} />
       ${recap && campaign.recap_updated_at && html`<span style=${{ fontSize: 11, color: 'var(--ink-faint)', fontVariantNumeric: 'tabular-nums' }}>updated ${fmtDateTime(campaign.recap_updated_at)}</span>`}
       <${Btn} kind=${recap ? 'ghost' : 'primary'} size="sm" icon="sparkle" disabled=${!canBuild}
-        title=${canBuild ? '' : 'Summarize at least one session first'}
+        title=${canBuild ? '' : 'Summarize a session or add what happened before first'}
         onClick=${generateRecap}>${recap ? 'Regenerate' : 'Generate'}</${Btn}>
     </div>
+    <${PrologueStrip} campaign=${campaign} />
     ${recap
       ? html`<div style=${{ position: 'relative' }}>
           <div style=${{
@@ -45,9 +76,62 @@ function StorySoFar({ campaign, sessions }) {
         </div>`
       : html`<${Empty} icon="book" title=${canBuild ? 'No recap yet' : 'Nothing to recap yet'}>
           ${canBuild
-            ? 'Weave every session summary into one running narrative the table can catch up on in a minute.'
-            : 'Summarize at least one session, then generate a story-so-far recap here.'}
+            ? 'Weave your notes and every session summary into one running narrative the table can catch up on in a minute.'
+            : 'Summarize a session — or add what happened before — then generate a story-so-far recap here.'}
         </${Empty}>`}
+  </div>`;
+}
+
+// First-run guide on a world with no sessions: start fresh, or catch up a
+// campaign that was already running before Chronicle Keeper.
+function GettingStarted({ campaign, vaultPages }) {
+  const cid = campaign.campaign_id;
+  const hasPrologue = !!(campaign.prologue || '').trim();
+  const hasPages = (vaultPages || []).length > 0;
+  const col = { flex: 1, minWidth: 260, padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 10 };
+  const head = { fontFamily: 'var(--font-display)', fontSize: 15, fontWeight: 500, color: 'var(--ink)' };
+  const sub = { fontSize: 12.5, color: 'var(--ink-muted)', lineHeight: 1.5 };
+  const Step = ({ done, title, children, action }) => html`<div style=${{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
+    <span style=${{ marginTop: 2, color: done ? 'var(--moss)' : 'var(--ink-faint)' }}><${Icon} name=${done ? 'check' : 'chev-r'} size=${13} /></span>
+    <div style=${{ flex: 1, minWidth: 0 }}>
+      <div style=${{ fontSize: 13, fontWeight: 500, color: 'var(--ink-soft)' }}>${title}</div>
+      <div style=${{ ...sub, fontSize: 12 }}>${children}</div>
+    </div>
+    ${action}
+  </div>`;
+  return html`<div style=${{ background: 'var(--surface)', border: '1px solid var(--rule)', borderRadius: 8, overflow: 'hidden', marginBottom: 24 }}>
+    <div style=${{ padding: '14px 18px 10px', borderBottom: '1px solid var(--rule-soft)' }}>
+      <h3 style=${{ fontFamily: 'var(--font-display)', fontSize: 17, fontWeight: 500, color: 'var(--ink)' }}>How does this chronicle begin?</h3>
+    </div>
+    <div style=${{ display: 'flex', flexWrap: 'wrap' }}>
+      <div style=${{ ...col, borderRight: '1px solid var(--rule-soft)' }}>
+        <div style=${head}>Starting fresh</div>
+        <div style=${sub}>Record your next session (a Craig Bot zip or any audio file). Chronicle Keeper transcribes it on this device, summarizes it, and helps grow the Codex from it.</div>
+        <div style=${{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <${Btn} kind="primary" size="sm" icon="mic" onClick=${() => navigate('newSession', { id: cid, intent: 'record' })}>Add a recorded session</${Btn}>
+          <${Btn} kind="ghost" size="sm" icon="edit" onClick=${() => navigate('newSession', { id: cid, intent: 'prepare' })}>Prepare a session</${Btn}>
+        </div>
+      </div>
+      <div style=${col}>
+        <div style=${head}>Already playing?</div>
+        <div style=${sub}>Bring in what you have — as a GM or as a player. Your notes can be in any shape.</div>
+        <${Step} done=${hasPrologue} title="Write down what happened so far"
+          action=${html`<${Btn} kind="secondary" size="sm" onClick=${() => editPrologue(campaign)}>${hasPrologue ? 'Edit' : 'Add'}</${Btn}>`}>
+          Paste your notes as they are. They become the start of the story so far, and the Keeper reads them.
+        </${Step}>
+        <${Step} done=${hasPages} title="Turn your notes into Codex pages"
+          action=${html`<${Btn} kind="secondary" size="sm" icon="sparkle" onClick=${() => openModal('codexImport')}>Import</${Btn}>`}>
+          The AI picks out people, places, factions and items. You review everything before it is saved.
+        </${Step}>
+        <${Step} title="Add past sessions you have notes for"
+          action=${html`<${Btn} kind="secondary" size="sm" onClick=${() => navigate('newSession', { id: cid, intent: 'record' })}>Add</${Btn}>`}>
+          Optional. Save the session without a recording, then write its summary yourself.
+        </${Step}>
+        <div style=${{ ...sub, fontSize: 11.5, color: 'var(--ink-faint)' }}>
+          Next session is #${campaign.next_session_number || 1}. Change it under ⋯ → Edit world.
+        </div>
+      </div>
+    </div>
   </div>`;
 }
 
@@ -152,7 +236,7 @@ export function CampaignScreen({ store }) {
   return html`<${Shell}
     sidebar=${html`<${Sidebar} variant="campaign" active="overview" campaign=${c} />`}
     topbar=${html`<${Topbar} title=${c.name} sub="Overview"
-      primary=${html`<${Btn} kind="primary" icon="mic" onClick=${() => navigate('newSession', { id: c.campaign_id })}>New session</${Btn}>`}
+      primary=${html`<${Btn} kind="primary" icon="mic" onClick=${() => navigate('newSession', { id: c.campaign_id, intent: 'record' })}>Add a recorded session</${Btn}>`}
       overflow=${[
           { label: 'Edit world', icon: 'edit', onClick: () => openModal('campaign', { edit: c }) },
           { label: 'Apply a genre pack…', icon: 'book', hidden: !c.vault_path, onClick: () => openModal('genrePack') },
@@ -205,6 +289,8 @@ export function CampaignScreen({ store }) {
         </div>
       </div>`}
     </div>
+
+    ${sessions.length === 0 && html`<${GettingStarted} campaign=${c} vaultPages=${vaultPages} />`}
 
     <${StorySoFar} campaign=${c} sessions=${sessions} />
 

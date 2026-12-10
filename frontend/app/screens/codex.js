@@ -764,7 +764,8 @@ function VaultView({ campaign }) {
     actions=${html`<${Btn} kind=${picking ? 'primary' : 'secondary'} size="sm" icon=${picking ? 'x' : 'check'}
       onClick=${() => (picking ? clearPick() : setPicking(true))}>${picking ? 'Done' : 'Select'}</${Btn}>`}
     overflow=${[
-      { icon: 'download', label: 'Import notes', onClick: importNotesFlow },
+      { icon: 'sparkle', label: 'Import notes with AI…', onClick: () => openModal('codexImport') },
+      { icon: 'download', label: 'Copy in a Markdown folder…', onClick: importNotesFlow },
       { icon: 'time', label: 'History', onClick: () => openModal('worldHistory') },
     ]}
     primary=${html`<${Btn} kind="primary" size="sm" icon="sparkle" onClick=${enhanceFlow}>Enhance with AI</${Btn}>`} />`;
@@ -790,7 +791,11 @@ function VaultView({ campaign }) {
       </div>
 
       ${total === 0
-        ? html`<div style=${{ marginTop: 24 }}><${Empty} icon="scroll" title="No pages yet">Create your first page or folder from the Vault panel — each page is a plain markdown file you fully own.</${Empty}></div>`
+        ? html`<div style=${{ marginTop: 24 }}><${Empty} icon="scroll" title="No pages yet">Create your first page or folder from the panel on the left — each page is a plain Markdown file you fully own.
+                <div style=${{ marginTop: 12, display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
+                  <${Btn} kind="secondary" size="sm" icon="sparkle" onClick=${() => openModal('codexImport')}>Import notes with AI</${Btn}>
+                  <${Btn} kind="ghost" size="sm" icon="download" onClick=${importNotesFlow}>Copy in a Markdown folder</${Btn}>
+                </div></${Empty}></div>`
         : view === 'tags'
           ? html`<div style=${{ marginTop: 18 }}>
               ${(store.vaultTags || []).length === 0

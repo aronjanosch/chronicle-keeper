@@ -344,16 +344,34 @@ mod tests {
     #[test]
     fn recap_prompt_includes_name_summaries_and_language() {
         let block = "### Session 1 — Arrival\nThe party reached Bree.";
-        let en = build_recap_prompt("The Iron Crown", block, "en");
+        let en = build_recap_prompt("The Iron Crown", "", block, "en");
         assert!(en.contains("Campaign: The Iron Crown"));
         assert!(en.contains("Session summaries:"));
         assert!(en.contains("The party reached Bree."));
         assert!(en.contains("Where Things Stand"));
 
-        let de = build_recap_prompt("Die Eiserne Krone", block, "de");
+        assert!(!en.contains("Prologue"));
+
+        let de = build_recap_prompt("Die Eiserne Krone", "", block, "de");
         assert!(de.contains("Kampagne: Die Eiserne Krone"));
         assert!(de.contains("Sitzungszusammenfassungen:"));
         assert!(de.contains("Aktueller Stand"));
+    }
+
+    #[test]
+    fn recap_prompt_puts_prologue_before_sessions_and_works_without_sessions() {
+        let prologue = "## Neverwinter\nThe party freed the smith.";
+        let both = build_recap_prompt("X", prologue, "### Session 4\nThey left town.", "en");
+        let p = both.find("The party freed the smith.").unwrap();
+        let s = both.find("They left town.").unwrap();
+        assert!(p < s, "prologue must precede the sessions");
+
+        let only = build_recap_prompt("X", prologue, "", "en");
+        assert!(only.contains("Prologue"));
+        assert!(!only.contains("Session summaries:"));
+
+        let de = build_recap_prompt("X", prologue, "", "de");
+        assert!(de.contains("Vorgeschichte"));
     }
 
     #[test]
@@ -396,32 +414,61 @@ mod tests {
     }
 }
 
-const RECAP_EN: &str = "You are an RPG assistant for the GM. Below are the per-session summaries of a campaign, in chronological order. Weave them into a single flowing \"story so far\" recap the GM can read in one sitting to recall the whole arc.\n\nRULES:\n- Tell it as one continuous narrative, chronological, past tense. Do NOT list it session-by-session.\n- Use CHARACTER names, places, and factions exactly as written in the summaries.\n- Focus on the throughline: how the story built, what changed, where it now stands.\n- End with a short \"## Where Things Stand\" section: open threads, looming threats, and unanswered questions going into the next session.\n- Be concise — a few tight paragraphs, not a retelling of every scene. Markdown only.";
+const RECAP_EN: &str = "You are an RPG assistant for the GM. Below are the per-session summaries of a campaign, in chronological order, possibly preceded by a prologue of earlier events. Weave them into a single flowing \"story so far\" recap the GM can read in one sitting to recall the whole arc.\n\nRULES:\n- Tell it as one continuous narrative, chronological, past tense. Do NOT list it session-by-session.\n- Use CHARACTER names, places, and factions exactly as written in the summaries.\n- Focus on the throughline: how the story built, what changed, where it now stands.\n- End with a short \"## Where Things Stand\" section: open threads, looming threats, and unanswered questions going into the next session.\n- Be concise — a few tight paragraphs, not a retelling of every scene. Markdown only.";
 
-const RECAP_DE: &str = "Du bist ein RPG-Assistent für den Spielleiter. Unten stehen die einzelnen Sitzungszusammenfassungen einer Kampagne in chronologischer Reihenfolge. Verwebe sie zu einer einzigen fließenden \"Was bisher geschah\"-Zusammenfassung, die der SL in einem Zug lesen kann, um den gesamten Handlungsbogen zu erinnern.\n\nREGELN:\n- Erzähle es als eine durchgehende Erzählung, chronologisch, in der Vergangenheitsform. Liste es NICHT sitzungsweise auf.\n- Verwende CHARAKTERNAMEN, Orte und Fraktionen genau so, wie sie in den Zusammenfassungen stehen.\n- Fokus auf den roten Faden: wie sich die Geschichte aufgebaut hat, was sich verändert hat, wo sie jetzt steht.\n- Schließe mit einem kurzen Abschnitt \"## Aktueller Stand\": offene Fäden, drohende Gefahren und ungeklärte Fragen für die nächste Sitzung.\n- Fasse dich kurz — ein paar dichte Absätze, keine Nacherzählung jeder Szene. Nur Markdown.";
+const RECAP_DE: &str = "Du bist ein RPG-Assistent für den Spielleiter. Unten stehen die einzelnen Sitzungszusammenfassungen einer Kampagne in chronologischer Reihenfolge, ggf. mit einer Vorgeschichte davor. Verwebe sie zu einer einzigen fließenden \"Was bisher geschah\"-Zusammenfassung, die der SL in einem Zug lesen kann, um den gesamten Handlungsbogen zu erinnern.\n\nREGELN:\n- Erzähle es als eine durchgehende Erzählung, chronologisch, in der Vergangenheitsform. Liste es NICHT sitzungsweise auf.\n- Verwende CHARAKTERNAMEN, Orte und Fraktionen genau so, wie sie in den Zusammenfassungen stehen.\n- Fokus auf den roten Faden: wie sich die Geschichte aufgebaut hat, was sich verändert hat, wo sie jetzt steht.\n- Schließe mit einem kurzen Abschnitt \"## Aktueller Stand\": offene Fäden, drohende Gefahren und ungeklärte Fragen für die nächste Sitzung.\n- Fasse dich kurz — ein paar dichte Absätze, keine Nacherzählung jeder Szene. Nur Markdown.";
 
 /// Build the "story so far" recap prompt from a chronological block of session
-/// summaries. `sessions_block` is the pre-joined text (per-session headers + body).
-pub fn build_recap_prompt(campaign_name: &str, sessions_block: &str, language: &str) -> String {
-    let header = if is_de(language) { RECAP_DE } else { RECAP_EN };
+/// summaries. `sessions_block` is the pre-joined text (per-session headers + body);
+/// it may be empty when only a `prologue` exists. The prologue is the table's own
+/// account of everything before the first recorded session, in whatever shape
+/// they kept it (by place, by event, bullet lists).
+pub fn build_recap_prompt(
+    campaign_name: &str,
+    prologue: &str,
+    sessions_block: &str,
+    language: &str,
+) -> String {
+    let de = is_de(language);
+    let header = if de { RECAP_DE } else { RECAP_EN };
     let name_line = if campaign_name.trim().is_empty() {
         String::new()
-    } else if is_de(language) {
+    } else if de {
         format!("Kampagne: {campaign_name}\n\n")
     } else {
         format!("Campaign: {campaign_name}\n\n")
     };
-    let label = if is_de(language) {
-        "Sitzungszusammenfassungen:"
-    } else {
-        "Session summaries:"
-    };
-    let closing = if is_de(language) {
+    let mut body = String::new();
+    let prologue = prologue.trim();
+    if !prologue.is_empty() {
+        let (label, note) = if de {
+            (
+                "Vorgeschichte (eigene Notizen von vor den aufgezeichneten Sitzungen):",
+                "Diese Notizen sind evtl. nach Orten oder Themen statt chronologisch geordnet. Erschließe daraus den Beginn der Geschichte; erfinde nichts dazu.",
+            )
+        } else {
+            (
+                "Prologue (the table's own notes from before the recorded sessions):",
+                "These notes may be organised by place or topic rather than in order. Infer the start of the story from them; do not invent anything.",
+            )
+        };
+        body.push_str(&format!("{label}\n{note}\n\n{prologue}\n\n"));
+    }
+    let sessions_block = sessions_block.trim();
+    if !sessions_block.is_empty() {
+        let label = if de {
+            "Sitzungszusammenfassungen:"
+        } else {
+            "Session summaries:"
+        };
+        body.push_str(&format!("{label}\n{sessions_block}\n\n"));
+    }
+    let closing = if de {
         "Gib nur die Zusammenfassung in Markdown zurück."
     } else {
         "Return only the recap in markdown."
     };
-    format!("{header}\n\n{name_line}{label}\n{sessions_block}\n\n{closing}")
+    format!("{header}\n\n{name_line}{body}{closing}")
 }
 
 pub fn build_metadata_prompt(summary: &str, language: &str, known_tags: &[String]) -> String {

@@ -2,7 +2,7 @@
 // metadata. Preparation and post-session review run as Keeper skills.
 import { html, useState, useEffect } from '../../vendor/htm-preact-standalone.mjs';
 import { navigate, openModal, fmtDate, fmtDateTime, toneFor } from '../core.js';
-import { deleteArtifact, artifactContent, deleteSession, openCampaign, runTranscribe, saveSessionMetadata, saveSummaryEdit, loadSession, importTranscript } from '../actions.js';
+import { deleteArtifact, artifactContent, deleteSession, openCampaign, runTranscribe, saveSessionMetadata, saveSummaryEdit, createManualSummary, loadSession, importTranscript } from '../actions.js';
 import { Shell, Sidebar, Topbar } from '../shell.js';
 import { Icon, Sigil, Btn, Pipeline, Markdown, Empty, Menu, Card } from '../ui.js';
 import { loadPrep, prepOps } from '../prep.js';
@@ -20,6 +20,12 @@ function pickTranscriptFile() {
     await importTranscript(await file.text(), file.name);
   };
   el.click();
+}
+
+// "manual" marks a summary written by hand (no model involved).
+function artifactSource(a) {
+  if (a.provider === 'manual') return 'written by hand';
+  return [a.provider, a.model].filter(Boolean).join(' / ');
 }
 
 function SpeakerChip({ s, gms = [] }) {
@@ -166,11 +172,11 @@ function ArtifactList({ kind, items }) {
       ${items.map((a) => html`<div key=${a.id} style=${{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', background: 'var(--paper)', border: '1px solid var(--rule-soft)', borderRadius: 6 }}>
         <${Icon} name=${kind === 'transcripts' ? 'doc' : 'feather'} size=${13} className="ck-ink-muted" />
         <div style=${{ flex: 1, minWidth: 0 }}>
-          <div style=${{ fontSize: 12.5, color: 'var(--ink)' }}>${a.provider} / ${a.model}</div>
+          <div style=${{ fontSize: 12.5, color: 'var(--ink)' }}>${artifactSource(a)}</div>
           <div style=${{ fontSize: 11, color: 'var(--ink-muted)', fontVariantNumeric: 'tabular-nums' }}>${fmtDateTime(a.created_at)}</div>
         </div>
         <${Btn} kind="ghost" size="sm" icon="eye" onClick=${async () => {
-          try { openModal('viewer', { title: `${a.provider} / ${a.model}`, text: await artifactContent(kind, a.id) }); } catch (e) { openModal('viewer', { title: 'Error', text: e.message }); }
+          try { openModal('viewer', { title: artifactSource(a), text: await artifactContent(kind, a.id) }); } catch (e) { openModal('viewer', { title: 'Error', text: e.message }); }
         }}>View</${Btn}>
         <${Btn} kind="danger" size="sm" icon="trash" onClick=${() => openModal('confirm', {
           title: `Delete ${kind === 'transcripts' ? 'transcript' : 'summary'}`,
@@ -193,9 +199,11 @@ function SummaryCard({ store, hasS, hasT }) {
   const start = () => { setErr(null); setDraft(store.summaryPreview?.text || ''); };
   const cancel = () => { setDraft(null); setErr(null); };
   async function save() {
+    if (!hasS && !draft.trim()) { setErr('Write something first.'); return; }
     setBusy(true); setErr(null);
     try {
-      await saveSummaryEdit(latest.id, draft);
+      if (hasS) await saveSummaryEdit(latest.id, draft);
+      else await createManualSummary(draft);
       setDraft(null);
     } catch (e) { setErr(e.message); }
     setBusy(false);
@@ -206,9 +214,9 @@ function SummaryCard({ store, hasS, hasT }) {
     <div style=${{ padding: '12px 18px', borderBottom: '1px solid var(--rule-soft)', display: 'flex', alignItems: 'center', gap: 10 }}>
       <${Icon} name="feather" size=${14} className="ck-ink-muted" />
       <h3 style=${{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 500, color: 'var(--ink)' }}>Summary</h3>
-      ${hasS && html`<span style=${{ fontSize: 11, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>· ${latest.provider} / ${latest.model}</span>`}
+      ${hasS && html`<span style=${{ fontSize: 11, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>· ${artifactSource(latest)}</span>`}
       <span style=${{ flex: 1 }} />
-      ${hasS && (editing
+      ${(hasS || editing) && (editing
         ? html`<${Btn} kind="ghost" size="sm" disabled=${busy} onClick=${cancel}>Cancel</${Btn}>
             <${Btn} kind="primary" size="sm" disabled=${busy} onClick=${save}>${busy ? 'Saving…' : 'Save'}</${Btn}>`
         : html`<${Btn} kind="ghost" size="sm" icon="edit" onClick=${start}>Edit</${Btn}>`)}
@@ -222,7 +230,10 @@ function SummaryCard({ store, hasS, hasT }) {
           ? html`<${Markdown} text=${store.summaryPreview.text}
               codex=${(store.vaultPages || []).map((p) => ({ name: p.title, page: p.path }))} />`
           : html`<${Empty} icon="feather" title=${hasT ? 'Not summarized yet' : 'No transcript yet'}>
-              ${hasT ? 'Generate a summary with your chosen LLM.' : 'Transcribe the recording, then summarize.'}
+              ${hasT ? 'Generate a summary with your chosen LLM.' : 'Transcribe the recording, then summarize — or, for a session you only have notes for, write the summary yourself.'}
+              <div style=${{ marginTop: 12 }}>
+                <${Btn} kind="secondary" size="sm" icon="edit" onClick=${start}>Write summary yourself</${Btn}>
+              </div>
             </${Empty}>`}
     </div>
   </div>`;
@@ -275,9 +286,9 @@ export function SessionScreen({ store }) {
   const hasS = store.summaries.length > 0;
 
   const stages = [
-    { key: 'u', label: 'Recording', done: tracks.length > 0, current: tracks.length === 0, detail: tracks.length ? `${tracks.length} track${tracks.length === 1 ? '' : 's'}` : 'No upload', meta: tracks.length ? '' : 'Upload a Craig ZIP' },
+    { key: 'u', label: 'Recording', done: tracks.length > 0, current: tracks.length === 0 && !hasT && !hasS, detail: tracks.length ? `${tracks.length} track${tracks.length === 1 ? '' : 's'}` : 'No upload', meta: tracks.length ? '' : 'Upload a Craig ZIP' },
     { key: 't', label: 'Transcribed', done: hasT, current: tracks.length > 0 && !hasT, detail: hasT ? `${store.transcripts[0].provider} / ${store.transcripts[0].model}` : 'Pending', meta: hasT ? 'on-device' : '' },
-    { key: 's', label: 'Summarized', done: hasS, current: hasT && !hasS, detail: hasS ? `${store.summaries[0].provider} / ${store.summaries[0].model}` : 'Pending', meta: hasS ? fmtDateTime(store.summaries[0].created_at) : '' },
+    { key: 's', label: 'Summarized', done: hasS, current: hasT && !hasS, detail: hasS ? artifactSource(store.summaries[0]) : 'Pending', meta: hasS ? fmtDateTime(store.summaries[0].created_at) : '' },
   ];
 
   const reviewBtn = html`<${Btn} kind="primary" icon="book" onClick=${() => reviewSessionChat(cam)}>Review session</${Btn}>`;
@@ -295,7 +306,9 @@ export function SessionScreen({ store }) {
         ${reviewBtn}`)
     : tracks.length
       ? html`<${Btn} kind="primary" icon="mic" onClick=${() => runTranscribe()}>Transcribe</${Btn}>`
-      : html`<${Btn} kind="primary" icon="upload" onClick=${() => navigate('newSession', { id: cam.campaign_id, attach: sess.session_id })}>Upload recording</${Btn}>`;
+      : hasS
+        ? reviewBtn
+        : html`<${Btn} kind="primary" icon="upload" onClick=${() => navigate('newSession', { id: cam.campaign_id, attach: sess.session_id })}>Upload recording</${Btn}>`;
 
   const sessionMenu = html`<${Menu} items=${[
     { label: 'Edit session', icon: 'edit', onClick: () => openModal('session', { session: sess }) },

@@ -49,6 +49,9 @@ pub struct WorldConfig {
     /// World emblem shown instead of the initial; a media file in the Codex.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub image: String,
+    /// Sigil colour picked at creation (`burgundy`, `moss`, …); empty = derived from the id.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tone: String,
     #[serde(default = "default_start", skip_serializing_if = "is_default_start")]
     pub start_session_number: i64,
     /// Where Codex pages live, relative to the world root. `""`/`"Codex"` =
@@ -298,9 +301,63 @@ pub fn write_recap(world_root: &Path, recap: &str, updated_at: &str) -> AppResul
         .map_err(|e| AppError::Internal(anyhow::anyhow!("write recap.md: {e}")))
 }
 
+// ── Prologue (.ck/prologue.md) ────────────────────────────────────
+// What happened before the table started using Chronicle Keeper, written or
+// pasted by hand. Unlike the recap it is user-authored truth, never generated.
+
+pub fn prologue_path(world_root: &Path) -> PathBuf {
+    world_root.join(".ck").join("prologue.md")
+}
+
+pub fn read_prologue(world_root: &Path) -> String {
+    std::fs::read_to_string(prologue_path(world_root))
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Writes the prologue; an empty text removes the file.
+pub fn write_prologue(world_root: &Path, text: &str) -> AppResult<()> {
+    let path = prologue_path(world_root);
+    let text = text.trim();
+    if text.is_empty() {
+        return match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(AppError::Internal(
+                anyhow::anyhow!("remove prologue.md: {e}"),
+            )),
+            _ => Ok(()),
+        };
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| AppError::Internal(anyhow::anyhow!("create .ck: {e}")))?;
+    }
+    std::fs::write(&path, format!("{text}\n"))
+        .map_err(|e| AppError::Internal(anyhow::anyhow!("write prologue.md: {e}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prologue_roundtrip_and_clear() {
+        let root = tmp_root("prologue");
+        assert_eq!(read_prologue(&root), "");
+        write_prologue(
+            &root,
+            "  Before we recorded, the party met in Phandalin.\n\n",
+        )
+        .unwrap();
+        assert_eq!(
+            read_prologue(&root),
+            "Before we recorded, the party met in Phandalin."
+        );
+        write_prologue(&root, "   ").unwrap();
+        assert!(!prologue_path(&root).exists());
+        // Clearing an absent prologue is not an error.
+        write_prologue(&root, "").unwrap();
+        std::fs::remove_dir_all(&root).ok();
+    }
 
     fn tmp_root(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("ck-wc-{tag}-{}", std::process::id()));
@@ -352,6 +409,7 @@ mod tests {
             default_language: "de".into(),
             extra_info: "line one\nline \"two\"\n".into(),
             image: "Assets/Ashfall.png".into(),
+            tone: "moss".into(),
             start_session_number: 5,
             players: vec![PlayerEntry {
                 player_name: "Aron".into(),

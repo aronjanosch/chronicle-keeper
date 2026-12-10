@@ -1,5 +1,6 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
@@ -9,6 +10,10 @@ use crate::paths::Paths;
 use crate::state::ModelProgress;
 
 const VAD_MODEL_NAME: &str = "silero_vad.onnx";
+/// Present in a model dir from the start of a load until it succeeds. A
+/// leftover marker means the last load failed, either cleanly or by taking the
+/// process down, so [`ensure`] replaces the model.
+const LOADING_MARKER: &str = ".loading";
 const VAD_MODEL_URL: &str =
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx";
 
@@ -29,6 +34,14 @@ pub async fn ensure(
     progress: &Arc<Mutex<ModelProgress>>,
 ) -> Result<PathBuf> {
     let dir = model_dir(paths, model);
+    if load_failed(&dir) {
+        tracing::warn!(
+            "{} failed to load last time; discarding it and downloading again",
+            dir.display()
+        );
+        std::fs::remove_dir_all(&dir)
+            .with_context(|| format!("remove broken model {}", dir.display()))?;
+    }
     if is_present(&dir, model) {
         ModelProgress::set(progress, "ready", 0, 0);
         return Ok(dir);
@@ -48,15 +61,9 @@ pub async fn ensure(
 
     tracing::info!("extracting model archive…");
     ModelProgress::set(progress, "extracting", 0, 0);
-    extract_tar_bz2(&archive, &models_root).context("extract model")?;
+    let installed = install_archive(&archive, &models_root, model);
     let _ = std::fs::remove_file(&archive);
-
-    if !is_present(&dir, model) {
-        anyhow::bail!(
-            "model archive extracted but expected files missing in {}",
-            dir.display()
-        );
-    }
+    installed?;
     tracing::info!("model ready at {}", dir.display());
     ModelProgress::set(progress, "ready", 0, 0);
     Ok(dir)
@@ -85,9 +92,13 @@ pub async fn ensure_vad(paths: &Paths) -> Option<PathBuf> {
     }
 }
 
+/// Writes via a temp file + rename so an interrupted write never leaves a
+/// truncated model at `dest`.
 async fn download_simple(url: &str, dest: &Path) -> Result<()> {
     let bytes = reqwest::get(url).await?.error_for_status()?.bytes().await?;
-    std::fs::write(dest, &bytes)?;
+    let tmp = dest.with_extension("part");
+    std::fs::write(&tmp, &bytes)?;
+    std::fs::rename(&tmp, dest)?;
     Ok(())
 }
 
@@ -106,7 +117,94 @@ async fn download(url: &str, dest: &Path, progress: &Arc<Mutex<ModelProgress>>) 
         ModelProgress::set(progress, "downloading", downloaded, total);
     }
     file.flush()?;
+    if total > 0 && downloaded != total {
+        anyhow::bail!("download incomplete: got {downloaded} of {total} bytes");
+    }
     Ok(())
+}
+
+/// Extract `archive` into a staging dir next to the final one and move the
+/// model into place only once all its files are there. An interrupted
+/// extraction used to leave truncated files behind that still passed
+/// [`is_present`] and failed (or crashed onnxruntime) on every later load.
+fn install_archive(archive: &Path, models_root: &Path, model: &AsrModel) -> Result<()> {
+    let staging = models_root.join(format!(".staging-{}", model.id));
+    if staging.exists() {
+        std::fs::remove_dir_all(&staging).context("clear staging dir")?;
+    }
+    let result = (|| {
+        extract_tar_bz2(archive, &staging).context("extract model")?;
+        let extracted = staging.join(model.dir);
+        if !is_present(&extracted, model) {
+            anyhow::bail!(
+                "model archive extracted but expected files missing in {}",
+                model.dir
+            );
+        }
+        let dir = models_root.join(model.dir);
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).context("remove incomplete model dir")?;
+        }
+        std::fs::rename(&extracted, &dir).context("move model into place")
+    })();
+    let _ = std::fs::remove_dir_all(&staging);
+    result
+}
+
+/// Model dirs this process is loading right now, so a concurrent run does not
+/// mistake a live marker for one left by a failed load.
+static ACTIVE_LOADS: LazyLock<Mutex<HashMap<PathBuf, usize>>> = LazyLock::new(Default::default);
+
+/// Marks `dir` as loading until [`LoadGuard::finish`]. Dropping the guard
+/// without `finish` (an error, or unwinding from a C++ exception, which runs
+/// Rust destructors before the runtime aborts) keeps the marker on disk.
+pub struct LoadGuard {
+    dir: PathBuf,
+    finished: bool,
+}
+
+impl LoadGuard {
+    pub fn new(dir: &Path) -> Self {
+        *ACTIVE_LOADS
+            .lock()
+            .unwrap()
+            .entry(dir.to_path_buf())
+            .or_default() += 1;
+        if let Err(e) = std::fs::write(dir.join(LOADING_MARKER), b"") {
+            tracing::warn!("could not write load marker in {}: {e}", dir.display());
+        }
+        Self {
+            dir: dir.to_path_buf(),
+            finished: false,
+        }
+    }
+
+    /// The model loaded successfully.
+    pub fn finish(mut self) {
+        self.finished = true;
+    }
+}
+
+impl Drop for LoadGuard {
+    fn drop(&mut self) {
+        let mut active = ACTIVE_LOADS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(count) = active.get_mut(&self.dir) else {
+            return;
+        };
+        *count -= 1;
+        if *count == 0 {
+            active.remove(&self.dir);
+            if self.finished {
+                let _ = std::fs::remove_file(self.dir.join(LOADING_MARKER));
+            }
+        }
+    }
+}
+
+/// True when `dir` carries a load marker that no load in this process owns,
+/// i.e. an earlier load of this model failed or crashed.
+fn load_failed(dir: &Path) -> bool {
+    dir.join(LOADING_MARKER).exists() && !ACTIVE_LOADS.lock().unwrap().contains_key(dir)
 }
 
 fn extract_tar_bz2(archive: &Path, dest: &Path) -> Result<()> {
@@ -115,4 +213,80 @@ fn extract_tar_bz2(archive: &Path, dest: &Path) -> Result<()> {
     let mut tar = tar::Archive::new(decompressed);
     tar.unpack(dest)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::asr_models::MODELS;
+
+    fn temp(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ck-model-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn archive_with(root: &Path, model: &AsrModel, files: &[&str]) -> PathBuf {
+        let path = root.join("model.tar.bz2");
+        let enc = bzip2::write::BzEncoder::new(
+            std::fs::File::create(&path).unwrap(),
+            bzip2::Compression::fast(),
+        );
+        let mut tar = tar::Builder::new(enc);
+        for f in files {
+            let data = b"weights";
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            tar.append_data(&mut header, format!("{}/{f}", model.dir), &data[..])
+                .unwrap();
+        }
+        tar.into_inner().unwrap().finish().unwrap();
+        path
+    }
+
+    #[test]
+    fn install_archive_moves_complete_model_into_place() {
+        let root = temp("install-ok");
+        let model = &MODELS[0];
+        let archive = archive_with(&root, model, &model.required_files());
+
+        install_archive(&archive, &root, model).unwrap();
+
+        assert!(is_present(&root.join(model.dir), model));
+        assert!(!root.join(format!(".staging-{}", model.id)).exists());
+    }
+
+    #[test]
+    fn install_archive_leaves_no_model_dir_when_files_are_missing() {
+        let root = temp("install-partial");
+        let model = &MODELS[0];
+        let archive = archive_with(&root, model, &model.required_files()[..1]);
+
+        assert!(install_archive(&archive, &root, model).is_err());
+
+        assert!(!root.join(model.dir).exists());
+        assert!(!root.join(format!(".staging-{}", model.id)).exists());
+    }
+
+    #[test]
+    fn load_marker_is_removed_after_a_load_finishes() {
+        let dir = temp("marker-clean");
+        LoadGuard::new(&dir).finish();
+        assert!(!dir.join(LOADING_MARKER).exists());
+        assert!(!load_failed(&dir));
+    }
+
+    #[test]
+    fn unfinished_load_leaves_a_marker_that_counts_as_failed() {
+        let dir = temp("marker-crash");
+        let guard = LoadGuard::new(&dir);
+        assert!(!load_failed(&dir), "a load still running has not failed");
+
+        // A failed load (or unwinding from a C++ exception) skips finish().
+        drop(guard);
+        assert!(load_failed(&dir));
+    }
 }

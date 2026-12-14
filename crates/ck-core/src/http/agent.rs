@@ -170,7 +170,8 @@ pub async fn undo(
     chats::load_chat(&root, &chat_id)?; // 404 on unknown chat
     let vault_root = cfg.codex_dir(&root);
     let all = req.scope.as_deref() == Some("all");
-    let restored = checkpoints::undo(&root, &chat_id, &vault_root, all)?;
+    let report = checkpoints::undo_report(&root, &chat_id, &vault_root, all);
+    let restored = report.restored;
     for rel in &restored {
         state.note_vault_write(&vault_root, rel);
         let _ = state.with_index(&vault_root, |conn| {
@@ -183,6 +184,9 @@ pub async fn undo(
     }
     Ok(Json(json!({
         "restored": restored,
+        // Failed snapshots are dropped (so older undos stay reachable) and
+        // reported here instead.
+        "failed": report.failed,
         "remaining": checkpoints::count(&root, &chat_id),
     })))
 }
@@ -629,7 +633,10 @@ impl Drop for RunSlot {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         // Only release our own slot, never a newer run under the same key.
-        if runs.get(&self.key).is_some_and(|f| Arc::ptr_eq(f, &self.flag)) {
+        if runs
+            .get(&self.key)
+            .is_some_and(|f| Arc::ptr_eq(f, &self.flag))
+        {
             runs.remove(&self.key);
         }
     }

@@ -2038,6 +2038,319 @@ fn ext_tools_timeline_relations_history_restore_and_map_edit() {
     std::fs::remove_dir_all(&root).ok();
 }
 
+#[tokio::test]
+async fn abort_mid_round_answers_every_open_call() {
+    let (state, root, cfg) = fixture_world("abortorphans");
+    let chat = chats::create_chat(&root).unwrap();
+    let llm = MockLlm::new(vec![multi_turn(vec![
+        (
+            "w1",
+            "write_page",
+            json!({ "path": "Thornhold.md", "content": "wiped" }),
+        ),
+        ("r1", "read_page", json!({ "path": "Thornhold.md" })),
+    ])]);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let gate = AbortOnAskGate {
+        cancel: cancel.clone(),
+    };
+    run_turn(
+        &turn_ctx(&state, &root, &cfg, &chat.id, Mode::Ask),
+        "overwrite then read",
+        &[],
+        &llm,
+        &gate,
+        &cancel,
+        |_| {},
+    )
+    .await
+    .unwrap();
+    let events = chats::load_chat(&root, &chat.id).unwrap();
+    let results: Vec<(&str, &str)> = events
+        .iter()
+        .filter(|e| e["type"] == "tool_result")
+        .map(|e| {
+            (
+                e["call_id"].as_str().unwrap(),
+                e["content"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        results,
+        [("w1", ABORTED_RESULT), ("r1", ABORTED_RESULT)],
+        "every call of the stopped round has a result"
+    );
+    assert_eq!(events.last().unwrap()["type"], "aborted");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Streams one delta, then never finishes — like a long generation.
+struct HangingLlm;
+impl AgentLlm for HangingLlm {
+    async fn turn(
+        &self,
+        _msgs: &[Msg],
+        _tools: &[ToolDef],
+        on_delta: &mut (dyn FnMut(String) + Send),
+    ) -> Result<AssistantTurn, LlmError> {
+        on_delta("Thornhold is ".into());
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn stop_interrupts_a_streaming_turn_and_keeps_its_text() {
+    let (state, root, cfg) = fixture_world("stopstream");
+    let chat = chats::create_chat(&root).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        flag.store(true, Ordering::Relaxed);
+    });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        run_turn(
+            &turn_ctx(&state, &root, &cfg, &chat.id, Mode::Ask),
+            "tell me",
+            &[],
+            &HangingLlm,
+            &ScriptGate::none(),
+            &cancel,
+            |_| {},
+        ),
+    )
+    .await
+    .expect("stop must end the turn")
+    .unwrap();
+    let events = chats::load_chat(&root, &chat.id).unwrap();
+    let n = events.len();
+    assert_eq!(events[n - 2]["type"], "assistant");
+    assert_eq!(events[n - 2]["text"], "Thornhold is ");
+    assert_eq!(events[n - 1]["type"], "aborted");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[tokio::test]
+async fn allow_for_this_chat_never_covers_structural_actions() {
+    let (state, root, cfg) = fixture_world("allowstruct");
+    std::fs::write(
+        root.join("Codex/Ashfall.md"),
+        "---\nkind: place\n---\n\nAsh.\n",
+    )
+    .unwrap();
+    let chat = chats::create_chat(&root).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let llm = MockLlm::new(vec![
+        tool_turn(
+            "edit_page",
+            json!({ "path": "Thornhold.md", "old_str": "fortified", "new_str": "walled" }),
+        ),
+        final_turn("done"),
+    ]);
+    run_turn(
+        &turn_ctx(&state, &root, &cfg, &chat.id, Mode::Ask),
+        "edit",
+        &[],
+        &llm,
+        &ScriptGate::new(vec![Decision::AllowChat]),
+        &cancel,
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    // Next message: the edit is remembered, the delete still asks.
+    let llm = MockLlm::new(vec![
+        multi_turn(vec![
+            (
+                "e",
+                "edit_page",
+                json!({ "path": "Thornhold.md", "old_str": "walled", "new_str": "open" }),
+            ),
+            ("d", "delete_page", json!({ "path": "Ashfall.md" })),
+        ]),
+        final_turn("done"),
+    ]);
+    let gate = ScriptGate::new(vec![Decision::Deny]);
+    run_turn(
+        &turn_ctx(&state, &root, &cfg, &chat.id, Mode::Ask),
+        "edit and delete",
+        &[],
+        &llm,
+        &gate,
+        &cancel,
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(gate.asked.lock().unwrap().as_slice(), ["delete_page"]);
+    assert!(root.join("Codex/Ashfall.md").is_file());
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[tokio::test]
+async fn reads_after_a_write_in_one_round_see_the_write() {
+    let (state, root, cfg) = fixture_world("staleread");
+    let chat = chats::create_chat(&root).unwrap();
+    let llm = MockLlm::new(vec![
+        multi_turn(vec![
+            (
+                "w",
+                "write_page",
+                json!({ "path": "Thornhold.md", "content": "---\nkind: place\n---\n\nRuled by nobody.\n" }),
+            ),
+            ("r1", "read_page", json!({ "path": "Thornhold.md" })),
+            ("r2", "read_page", json!({ "path": "Thornhold.md" })),
+        ]),
+        final_turn("done"),
+    ]);
+    run_turn(
+        &turn_ctx(&state, &root, &cfg, &chat.id, Mode::AcceptEdits),
+        "rewrite and check",
+        &[],
+        &llm,
+        &ScriptGate::none(),
+        &Arc::new(AtomicBool::new(false)),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    let events = chats::load_chat(&root, &chat.id).unwrap();
+    for id in ["r1", "r2"] {
+        let tr = events.iter().find(|e| e["call_id"] == id).unwrap();
+        assert!(
+            tr["content"].as_str().unwrap().contains("Ruled by nobody"),
+            "{id} read stale content"
+        );
+    }
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[tokio::test]
+async fn edit_map_checkpoints_the_map_and_undoes() {
+    let (state, root, cfg) = map_world("editmap-undo");
+    let chat = chats::create_chat(&root).unwrap();
+    let llm = MockLlm::new(vec![
+        tool_turn(
+            "edit_map",
+            json!({ "map": "Reach", "action": "add_region", "name": "Marches",
+                    "points": [[0.1,0.1],[0.4,0.1],[0.4,0.4]] }),
+        ),
+        final_turn("Added."),
+    ]);
+    run_turn(
+        &turn_ctx(&state, &root, &cfg, &chat.id, Mode::Ask),
+        "Add the Marches.",
+        &[],
+        &llm,
+        &ScriptGate::new(vec![Decision::AllowOnce]),
+        &Arc::new(AtomicBool::new(false)),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        crate::atlas::read_map(&root, "reach")
+            .unwrap()
+            .regions
+            .len(),
+        1
+    );
+    let restored = checkpoints::undo(&root, &chat.id, &root.join("Codex"), false).unwrap();
+    assert_eq!(restored, ["Atlas/reach.json"]);
+    assert!(crate::atlas::read_map(&root, "reach")
+        .unwrap()
+        .regions
+        .is_empty());
+    assert_eq!(checkpoints::count(&root, &chat.id), 0);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[tokio::test]
+async fn rename_undoes_page_and_rewritten_links_as_one_change() {
+    let (state, root, cfg) = fixture_world("renameundo");
+    std::fs::create_dir_all(root.join("Codex/NPCs")).unwrap();
+    std::fs::write(
+        root.join("Codex/NPCs/Baron Aldric.md"),
+        "---\nkind: npc\n---\n\nThe baron.\n",
+    )
+    .unwrap();
+    let thornhold = "---\nkind: place\n---\n\nRuled by [[Baron Aldric]].\n";
+    std::fs::write(root.join("Codex/Thornhold.md"), thornhold).unwrap();
+    let vault_root = cfg.codex_dir(&root);
+    state
+        .with_index(&vault_root, |conn| {
+            crate::store::index::rebuild(conn, &vault_root).ok();
+        })
+        .unwrap();
+    let chat = chats::create_chat(&root).unwrap();
+    let llm = MockLlm::new(vec![
+        tool_turn(
+            "rename_page",
+            json!({ "path": "NPCs/Baron Aldric.md", "new_name": "Baroness Mira" }),
+        ),
+        final_turn("Renamed."),
+    ]);
+    run_turn(
+        &turn_ctx(&state, &root, &cfg, &chat.id, Mode::Ask),
+        "Rename him.",
+        &[],
+        &llm,
+        &ScriptGate::new(vec![Decision::AllowOnce]),
+        &Arc::new(AtomicBool::new(false)),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert!(root.join("Codex/NPCs/Baroness Mira.md").is_file());
+    assert!(std::fs::read_to_string(root.join("Codex/Thornhold.md"))
+        .unwrap()
+        .contains("[[Baroness Mira]]"));
+    assert_eq!(checkpoints::count(&root, &chat.id), 1, "one action");
+
+    checkpoints::undo(&root, &chat.id, &vault_root, false).unwrap();
+    assert!(root.join("Codex/NPCs/Baron Aldric.md").is_file());
+    assert!(!root.join("Codex/NPCs/Baroness Mira.md").exists());
+    assert_eq!(
+        std::fs::read_to_string(root.join("Codex/Thornhold.md")).unwrap(),
+        thornhold
+    );
+    assert_eq!(checkpoints::count(&root, &chat.id), 0);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[tokio::test]
+async fn undoing_a_delete_leaves_no_copy_in_the_trash() {
+    let (state, root, cfg) = fixture_world("deleteundo");
+    let original = std::fs::read_to_string(root.join("Codex/Thornhold.md")).unwrap();
+    let chat = chats::create_chat(&root).unwrap();
+    let llm = MockLlm::new(vec![
+        tool_turn("delete_page", json!({ "path": "Thornhold.md" })),
+        final_turn("Deleted."),
+    ]);
+    run_turn(
+        &turn_ctx(&state, &root, &cfg, &chat.id, Mode::Ask),
+        "Delete it.",
+        &[],
+        &llm,
+        &ScriptGate::new(vec![Decision::AllowOnce]),
+        &Arc::new(AtomicBool::new(false)),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(crate::trash::list(&root).len(), 1);
+    checkpoints::undo(&root, &chat.id, &root.join("Codex"), false).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("Codex/Thornhold.md")).unwrap(),
+        original
+    );
+    assert!(crate::trash::list(&root).is_empty());
+    std::fs::remove_dir_all(&root).ok();
+}
+
 // ── Live skill / behaviour evals (manual, not CI) ────────────────────────────
 //   CK_EVAL_PROVIDER=ollama CK_EVAL_MODEL=qwen3:8b CK_EVAL_BASE=http://127.0.0.1:11434 \
 //   cargo test -p ck-core --lib eval_ -- --ignored --nocapture

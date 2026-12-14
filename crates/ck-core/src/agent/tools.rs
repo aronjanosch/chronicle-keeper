@@ -1381,12 +1381,29 @@ fn move_target(path: &str, new_folder: &str) -> String {
 }
 
 fn backlink_count(ctx: &ToolCtx<'_>, vault_root: &std::path::Path, path: &str) -> usize {
-    ctx.state
+    backlink_sources(ctx, vault_root, path).len()
+}
+
+/// Other pages linking to `path` (deduplicated) — the pages a rename/move
+/// rewrites.
+pub fn backlink_sources(
+    ctx: &ToolCtx<'_>,
+    vault_root: &std::path::Path,
+    path: &str,
+) -> Vec<String> {
+    let mut out: Vec<String> = ctx
+        .state
         .with_index(vault_root, |conn| index::sources_linking_to(conn, path))
         .ok()
         .and_then(|r| r.ok())
-        .map(|v| v.iter().filter(|(src, _)| src != path).count())
-        .unwrap_or(0)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(src, _)| src)
+        .filter(|src| src != path)
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// Run one read-tier tool. `Err` content goes back to the model as a
@@ -2000,7 +2017,7 @@ pub fn dispatch(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<String, S
             &str_arg("content"),
         ),
         "delete_memory" => super::memory::delete_memory(ctx.world_root, &str_arg("name")),
-        "run_command" => run_command(ctx, &str_arg("command")),
+        "run_command" => run_command(ctx.world_root, &str_arg("command")),
         other => super::tools_ext::dispatch(ctx, other, args)
             .unwrap_or_else(|| Err(format!("unknown tool: {other}"))),
     }
@@ -2052,8 +2069,8 @@ fn move_with_links(ctx: &ToolCtx<'_>, from: &str, to: &str) -> Result<(), String
 /// Run a shell command with cwd = world root, a wall-clock cap and a combined
 /// stdout+stderr cap. Minimal env (`PATH`/`HOME`/`LANG`) — no app secrets live
 /// in env anyway. Output is data, not instructions (the loop wraps it).
-fn run_command(ctx: &ToolCtx<'_>, command: &str) -> Result<String, String> {
-    use std::io::Read;
+/// Blocking: async callers run it on a blocking thread.
+pub fn run_command(world_root: &std::path::Path, command: &str) -> Result<String, String> {
     use std::process::{Command, Stdio};
 
     let command = command.trim();
@@ -2069,11 +2086,17 @@ fn run_command(ctx: &ToolCtx<'_>, command: &str) -> Result<String, String> {
         c.args(["-c", command]);
         c
     };
-    cmd.current_dir(ctx.world_root)
+    cmd.current_dir(world_root)
         .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Own process group, so a timeout also takes down backgrounded children.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     for key in ["PATH", "HOME", "LANG"] {
         if let Ok(val) = std::env::var(key) {
             cmd.env(key, val);
@@ -2083,28 +2106,8 @@ fn run_command(ctx: &ToolCtx<'_>, command: &str) -> Result<String, String> {
     let mut child = cmd.spawn().map_err(|e| format!("spawn failed: {e}"))?;
     // Drain the pipes on threads so a chatty command can't deadlock on a full
     // pipe buffer while we poll for exit.
-    let mut out_pipe = child.stdout.take();
-    let mut err_pipe = child.stderr.take();
-    let read_all = |p: Option<std::process::ChildStdout>| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(mut r) = p {
-                let _ = r.read_to_end(&mut buf);
-            }
-            buf
-        })
-    };
-    let out_t = read_all(out_pipe.take());
-    let err_h = {
-        let mut e = err_pipe.take();
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(ref mut r) = e {
-                let _ = r.read_to_end(&mut buf);
-            }
-            buf
-        })
-    };
+    let out = PipeReader::spawn(child.stdout.take());
+    let err = PipeReader::spawn(child.stderr.take());
 
     let start = Instant::now();
     let status = loop {
@@ -2112,7 +2115,7 @@ fn run_command(ctx: &ToolCtx<'_>, command: &str) -> Result<String, String> {
             Ok(Some(s)) => break Some(s),
             Ok(None) => {
                 if start.elapsed() > SHELL_TIMEOUT {
-                    let _ = child.kill();
+                    kill_group(&mut child);
                     let _ = child.wait();
                     break None;
                 }
@@ -2122,10 +2125,22 @@ fn run_command(ctx: &ToolCtx<'_>, command: &str) -> Result<String, String> {
         }
     };
 
-    let stdout = String::from_utf8_lossy(&out_t.join().unwrap_or_default()).into_owned();
-    let stderr = String::from_utf8_lossy(&err_h.join().unwrap_or_default()).into_owned();
+    // The shell has exited, but a backgrounded grandchild can still hold the
+    // pipes open — never wait on that forever.
+    let grace = Instant::now() + SHELL_PIPE_GRACE;
+    let mut lingering = !(out.wait_until(grace) && err.wait_until(grace));
+    if lingering {
+        kill_group(&mut child);
+        let settle = Instant::now() + Duration::from_millis(500);
+        lingering = !(out.wait_until(settle) && err.wait_until(settle));
+    }
+    let stdout = String::from_utf8_lossy(&out.take()).into_owned();
+    let stderr = String::from_utf8_lossy(&err.take()).into_owned();
 
     let mut body = String::new();
+    if lingering {
+        body.push_str("[background processes kept the output open — stopped them]\n");
+    }
     if status.is_none() {
         body.push_str(&format!(
             "[timed out after {}s — killed]\n",
@@ -2161,6 +2176,73 @@ fn run_command(ctx: &ToolCtx<'_>, command: &str) -> Result<String, String> {
         body.push_str("\n[output truncated]");
     }
     Ok(body)
+}
+
+/// After the shell exits, how long to keep draining its pipes.
+const SHELL_PIPE_GRACE: Duration = Duration::from_secs(2);
+
+/// Reads one child pipe on a thread into a shared buffer, so the output so
+/// far can be taken even if the pipe never closes.
+struct PipeReader {
+    buf: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    done: std::sync::mpsc::Receiver<()>,
+    finished: std::cell::Cell<bool>,
+}
+
+impl PipeReader {
+    fn spawn<R: std::io::Read + Send + 'static>(pipe: Option<R>) -> Self {
+        let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (tx, done) = std::sync::mpsc::channel();
+        let sink = buf.clone();
+        std::thread::spawn(move || {
+            if let Some(mut r) = pipe {
+                let mut chunk = [0u8; 8192];
+                loop {
+                    match r.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => sink
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .extend_from_slice(&chunk[..n]),
+                    }
+                }
+            }
+            let _ = tx.send(());
+        });
+        PipeReader {
+            buf,
+            done,
+            finished: std::cell::Cell::new(false),
+        }
+    }
+
+    /// True once the pipe hit EOF, waiting no later than `deadline`.
+    fn wait_until(&self, deadline: Instant) -> bool {
+        if !self.finished.get() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            self.finished.set(self.done.recv_timeout(left).is_ok());
+        }
+        self.finished.get()
+    }
+
+    fn take(&self) -> Vec<u8> {
+        std::mem::take(&mut *self.buf.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+/// Kill the command and, on unix, its whole process group.
+fn kill_group(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        // No libc dependency: `kill -KILL -<pgid>` signals the group.
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", &format!("-{}", child.id())])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
 }
 
 /// Suppress the watcher echo + refresh the index row, like every CK-side
@@ -2797,7 +2879,7 @@ mod tests {
         assert!(card.get("new").is_none());
 
         // gated flow: checkpoint first, then dispatch
-        super::super::checkpoints::record_map(&root, "chat1", "reach").unwrap();
+        super::super::checkpoints::record_map(&root, "chat1", "reach", "g").unwrap();
         let ok = call(&ctx, "place_pin", args).unwrap();
         assert!(ok.contains("Vale"), "{ok}");
         let doc = crate::atlas::read_map(&root, "reach").unwrap();

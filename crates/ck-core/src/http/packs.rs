@@ -66,6 +66,9 @@ pub async fn plan(
         },
         "dest": prepared.dest,
         "installed_at": prepared.base.as_ref().map(|b| b.installed_at.clone()),
+        // Where this pack went last time, so a re-import defaults to the same
+        // folder instead of marking the earlier files "removed".
+        "previous_dest": prepared.base.as_ref().map(|b| b.dest.clone()),
         "items": prepared.items,
     })))
 }

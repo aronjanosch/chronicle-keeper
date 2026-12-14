@@ -140,8 +140,10 @@ export function ImportPackModal() {
       let d = nextDest;
       let p = await apiJson(`/campaigns/${cid()}/packs/plan`, 'POST', { pack_path: file.trim(), dest: d ?? dest });
       if (d == null && !dest.trim()) {
-        d = `Imported/${p.pack.name.replace(/[\\/:.]+/g, ' ').trim()}`;
-        p = await apiJson(`/campaigns/${cid()}/packs/plan`, 'POST', { pack_path: file.trim(), dest: d });
+        // A re-import goes where the pack went before (possibly the codex
+        // root, ''); only a first import gets a fresh Imported/<name> folder.
+        d = p.previous_dest ?? `Imported/${p.pack.name.replace(/[\\/:.]+/g, ' ').trim()}`;
+        if (d !== p.dest) p = await apiJson(`/campaigns/${cid()}/packs/plan`, 'POST', { pack_path: file.trim(), dest: d });
         setDest(d);
       }
       setPlan(p);

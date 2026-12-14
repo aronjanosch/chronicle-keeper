@@ -4,7 +4,6 @@
 //! surfaced only when complete.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -632,10 +631,12 @@ async fn agent_turn_once<F: FnMut(AgentDelta)>(
     tools: &[ToolDef],
     mut on_delta: F,
 ) -> Result<AssistantTurn, LlmError> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(resolved.timeout))
-        .build()
-        .map_err(|e| LlmError(e.to_string()))?;
+    let ctx = super::ErrCtx {
+        provider: &resolved.provider,
+        api_base: &resolved.api_base,
+        timeout_secs: resolved.timeout,
+    };
+    let client = super::streaming_client(resolved.timeout)?;
 
     let req = match resolved.transport {
         Transport::Ollama => {
@@ -687,13 +688,13 @@ async fn agent_turn_once<F: FnMut(AgentDelta)>(
         }
     };
 
-    let resp = super::send_retrying(req, resolved.retries).await?;
+    let resp = super::send_retrying(req, resolved.retries, ctx).await?;
 
     let mut state = StreamState::default();
     let mut stream = resp.bytes_stream();
     let mut buf: Vec<u8> = Vec::new();
     'outer: while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| LlmError(e.to_string()))?;
+        let chunk = chunk.map_err(|e| ctx.transport(&e))?;
         buf.extend_from_slice(&chunk);
         while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
             let line: Vec<u8> = buf.drain(..=pos).collect();

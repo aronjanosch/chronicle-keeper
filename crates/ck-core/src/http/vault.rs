@@ -22,7 +22,7 @@ pub(super) fn vault_root(state: &AppState, campaign_id: &str) -> AppResult<PathB
     match path {
         Some(p) => Ok(PathBuf::from(p)),
         None => Err(AppError::BadRequest(
-            "This campaign has no vault folder attached".into(),
+            "This campaign has no Codex folder attached".into(),
         )),
     }
 }

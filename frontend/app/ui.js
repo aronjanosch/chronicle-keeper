@@ -440,6 +440,24 @@ const fieldBox = {
   width: '100%', background: 'var(--surface-raised)', border: '1px solid var(--rule)',
   borderRadius: 4, padding: '7px 10px', fontSize: 13, color: 'var(--ink)', fontFamily: 'inherit',
 };
+// External link that opens in the system browser under Tauri (the webview
+// would otherwise navigate away from the app) and in a new tab elsewhere.
+export function ExternalLink({ href, children }) {
+  function open(e) {
+    const opener = window.__TAURI__?.opener;
+    if (opener?.openUrl) { e.preventDefault(); opener.openUrl(href); }
+  }
+  return html`<a href=${href} target="_blank" rel="noopener" onClick=${open} style=${{ color: 'var(--burgundy-700)' }}>${children}</a>`;
+}
+
+// First-run guidance shown wherever Ollama turns out to be unreachable.
+export function OllamaHelp({ model }) {
+  return html`<div style=${{ padding: '10px 12px', background: 'var(--paper)', border: '1px solid var(--rule-soft)', borderRadius: 6, fontSize: 12.5, color: 'var(--ink-soft)', lineHeight: 1.5 }}>
+    Ollama runs AI models on this computer. Install it from <${ExternalLink} href="https://ollama.com">ollama.com</${ExternalLink}> and start it,
+    then pull the default model${model ? html` (<code>${model}</code>)` : ''}. Or use a cloud provider with an API key.
+  </div>`;
+}
+
 export function Field({ label, hint, children }) {
   return html`<div style=${{ display: 'flex', flexDirection: 'column', gap: 4 }}>
     ${label && html`<label style=${{ fontSize: 12, fontWeight: 500, color: 'var(--ink-soft)' }}>${label}</label>`}

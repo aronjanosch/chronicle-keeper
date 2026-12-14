@@ -106,6 +106,30 @@ pub fn write_settings(
     Ok(())
 }
 
+/// Write a campaign's own bridge. A world only now leaving the app default
+/// keeps the default's password when none was typed: the form showed it as
+/// saved, and dropping it would leave a bridge that cannot log in.
+pub fn write_own_settings(
+    conn: &Connection,
+    campaign_id: &str,
+    server_url: Option<&str>,
+    user_id: Option<&str>,
+    password: Option<&str>,
+) -> AppResult<()> {
+    let inherited = if password.is_none() && !has_own_settings(conn, campaign_id)? {
+        Some(read_settings(conn, None)?.password).filter(|p| !p.is_empty())
+    } else {
+        None
+    };
+    write_settings(
+        conn,
+        Some(campaign_id),
+        server_url,
+        user_id,
+        password.or(inherited.as_deref()),
+    )
+}
+
 /// Drop a campaign's own bridge so it falls back to the app-wide default. Blanks
 /// rather than deletes — same effect for `own_scope`, and it clears the password.
 pub fn clear_own_settings(conn: &Connection, campaign_id: &str) -> AppResult<()> {
@@ -675,6 +699,44 @@ mod tests {
         assert!(s.user_id.is_empty());
         assert!(s.password.is_empty());
         assert!(!s.is_complete());
+    }
+
+    #[test]
+    fn leaving_the_default_without_a_password_keeps_the_default_one() {
+        let conn = crate::db::open_in_memory().unwrap();
+        write_settings(
+            &conn,
+            None,
+            Some("https://one.example.com"),
+            Some("aaaaaaaaaaaaaaaa"),
+            Some("pw-default"),
+        )
+        .unwrap();
+        write_own_settings(
+            &conn,
+            "w-1",
+            Some("https://one.example.com"),
+            Some("bbbbbbbbbbbbbbbb"),
+            None,
+        )
+        .unwrap();
+        let s = read_settings(&conn, Some("w-1")).unwrap();
+        assert_eq!(s.user_id, "bbbbbbbbbbbbbbbb");
+        assert_eq!(s.password, "pw-default");
+
+        // Once the world has its own bridge, an omitted password keeps the
+        // world's own, and a typed one wins.
+        write_settings(&conn, None, None, None, Some("pw-default-2")).unwrap();
+        write_own_settings(&conn, "w-1", None, None, None).unwrap();
+        assert_eq!(
+            read_settings(&conn, Some("w-1")).unwrap().password,
+            "pw-default"
+        );
+        write_own_settings(&conn, "w-1", None, None, Some("pw-own")).unwrap();
+        assert_eq!(
+            read_settings(&conn, Some("w-1")).unwrap().password,
+            "pw-own"
+        );
     }
 
     #[test]

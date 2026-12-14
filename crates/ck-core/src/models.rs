@@ -188,6 +188,11 @@ pub struct ProviderKeyUpdate {
 #[derive(Debug, Deserialize)]
 pub struct ProviderTestRequest {
     pub model: Option<String>,
+    /// Unsaved values from the provider dialog; empty or absent → saved value.
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub api_base: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

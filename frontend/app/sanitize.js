@@ -6,7 +6,11 @@
 
 // `noscript`/`template` parse differently when re-inserted with scripting on
 // (mutation XSS), so they go too.
-const DROP = 'script,iframe,object,embed,style,link,meta,base,form,noscript,template,frame,frameset';
+// SVG animation elements can set href to a javascript: URL after the fact
+// (`<animate attributeName="href" to="javascript:…">`), and `use` can pull in
+// external SVG; SVG type selectors are case-sensitive, hence the camelCase.
+const DROP = 'script,iframe,object,embed,style,link,meta,base,form,noscript,template,frame,frameset,'
+  + 'animate,set,animateMotion,animateTransform,use,foreignObject';
 const URL_ATTRS = new Set(['href', 'src', 'xlink:href', 'action', 'formaction', 'poster', 'background']);
 
 // True when a URL attribute value would run script or load an active document.

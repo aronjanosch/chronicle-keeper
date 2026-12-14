@@ -2500,6 +2500,20 @@ fn walk(dir: &std::path::Path) -> Vec<PathBuf> {
     out
 }
 
+#[test]
+fn run_command_does_not_hang_on_a_backgrounded_child() {
+    if cfg!(windows) {
+        return;
+    }
+    let (_state, root, _cfg) = fixture_world("shellbg");
+    let start = std::time::Instant::now();
+    // `sleep` inherits the pipes and outlives the shell.
+    let out = tools::run_command(&root, "sleep 30 & echo hi").unwrap();
+    assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    assert!(out.contains("hi"), "{out}");
+    std::fs::remove_dir_all(&root).ok();
+}
+
 // ── Live skill / behaviour evals (manual, not CI) ────────────────────────────
 //   CK_EVAL_PROVIDER=ollama CK_EVAL_MODEL=qwen3:8b CK_EVAL_BASE=http://127.0.0.1:11434 \
 //   cargo test -p ck-core --lib eval_ -- --ignored --nocapture

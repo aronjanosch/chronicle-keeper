@@ -71,15 +71,23 @@ pub async fn put_provider(
 
 // Test/ping/models must target exactly what generation will target — same
 // resolution (saved key/base, config fallbacks) as summarize and the Keeper.
-fn resolve_target(
-    state: &AppState,
-    provider_id: &str,
-    model: Option<&str>,
-) -> AppResult<llm::Resolved> {
+fn resolve_target(state: &AppState, opts: llm::ResolveOpts<'_>) -> AppResult<llm::Resolved> {
     state.with_db(|conn| {
         let cfg = crate::config::get_config_map(conn)?;
-        llm::resolve(conn, &cfg, Some(provider_id), model, None)
+        llm::resolve_with(conn, &cfg, opts)
     })
+}
+
+/// Target for endpoint-only calls (ping, model list, pull): no model needed.
+fn resolve_endpoint(state: &AppState, provider_id: &str) -> AppResult<llm::Resolved> {
+    resolve_target(
+        state,
+        llm::ResolveOpts {
+            provider: Some(provider_id),
+            model_optional: true,
+            ..Default::default()
+        },
+    )
 }
 
 pub async fn test_provider(
@@ -89,7 +97,15 @@ pub async fn test_provider(
 ) -> AppResult<Json<ProviderTestResult>> {
     let p = llm::get(&provider_id)
         .ok_or_else(|| AppError::NotFound(format!("Unknown provider: {provider_id}")))?;
-    let resolved = match resolve_target(&state, &provider_id, req.model.as_deref()) {
+    // Test what the dialog currently shows, saved or not.
+    let opts = llm::ResolveOpts {
+        provider: Some(&provider_id),
+        model: req.model.as_deref(),
+        api_base: req.api_base.as_deref(),
+        api_key: req.api_key.as_deref(),
+        model_optional: false,
+    };
+    let resolved = match resolve_target(&state, opts) {
         Ok(r) => r,
         Err(e) => {
             return Ok(Json(ProviderTestResult {
@@ -103,6 +119,7 @@ pub async fn test_provider(
     let start = Instant::now();
     let result = llm::chat(
         &llm::ChatRequest {
+            provider: &provider_id,
             transport: p.transport,
             api_base: &resolved.api_base,
             api_key: &resolved.api_key,
@@ -126,7 +143,7 @@ pub async fn test_provider(
         Err(e) => ProviderTestResult {
             ok: false,
             latency_ms,
-            error: Some(e.0),
+            error: Some(llm::friendly_llm_error(&e.0)),
         },
     }))
 }
@@ -140,7 +157,7 @@ pub async fn ping_provider(
 ) -> AppResult<Json<ProviderTestResult>> {
     let p = llm::get(&provider_id)
         .ok_or_else(|| AppError::NotFound(format!("Unknown provider: {provider_id}")))?;
-    let resolved = match resolve_target(&state, &provider_id, None) {
+    let resolved = match resolve_endpoint(&state, &provider_id) {
         Ok(r) => r,
         Err(e) => {
             return Ok(Json(ProviderTestResult {
@@ -150,7 +167,14 @@ pub async fn ping_provider(
             }))
         }
     };
-    let result = llm::ping(p.transport, &resolved.api_base, &resolved.api_key, 4).await;
+    let result = llm::ping(
+        &provider_id,
+        p.transport,
+        &resolved.api_base,
+        &resolved.api_key,
+        4,
+    )
+    .await;
     Ok(Json(match result {
         Ok(()) => ProviderTestResult {
             ok: true,
@@ -160,25 +184,44 @@ pub async fn ping_provider(
         Err(e) => ProviderTestResult {
             ok: false,
             latency_ms: 0,
-            error: Some(e.0),
+            error: Some(llm::friendly_llm_error(&e.0)),
         },
     }))
 }
 
 /// Live model list (Ollama `/api/tags`); empty for other transports.
+/// `reachable: false` + `error` tell "daemon down" apart from "nothing pulled",
+/// which an empty `models` alone cannot.
 pub async fn list_provider_models(
     State(state): State<AppState>,
     Path(provider_id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
     let p = llm::get(&provider_id)
         .ok_or_else(|| AppError::NotFound(format!("Unknown provider: {provider_id}")))?;
-    let Ok(resolved) = resolve_target(&state, &provider_id, None) else {
-        return Ok(Json(json!({ "models": [] })));
+    let resolved = match resolve_endpoint(&state, &provider_id) {
+        Ok(r) => r,
+        Err(e) => {
+            return Ok(Json(
+                json!({ "models": [], "reachable": false, "error": e.to_string() }),
+            ))
+        }
     };
-    let models = llm::list_models(p.transport, &resolved.api_base, &resolved.api_key, 4)
-        .await
-        .unwrap_or_default();
-    Ok(Json(json!({ "models": models })))
+    let listed = llm::list_models(
+        &provider_id,
+        p.transport,
+        &resolved.api_base,
+        &resolved.api_key,
+        4,
+    )
+    .await;
+    Ok(Json(match listed {
+        Ok(models) => json!({ "models": models, "reachable": true }),
+        Err(e) => json!({
+            "models": [],
+            "reachable": false,
+            "error": llm::friendly_llm_error(&e.0),
+        }),
+    }))
 }
 
 #[derive(serde::Deserialize)]
@@ -198,7 +241,7 @@ pub async fn pull_provider_model(
             "Only Ollama supports pulling models".into(),
         ));
     }
-    let resolved = resolve_target(&state, &provider_id, None)?;
+    let resolved = resolve_endpoint(&state, &provider_id)?;
     let model = req.model.trim().to_string();
     if model.is_empty() {
         return Err(AppError::BadRequest("Model name required".into()));

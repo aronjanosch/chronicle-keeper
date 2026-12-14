@@ -223,6 +223,7 @@ pub async fn delete_attachment(
     Path((campaign_id, chat_id, att_id)): Path<(String, String, String)>,
 ) -> AppResult<Json<Value>> {
     let (root, _) = world_cfg(&state, &campaign_id)?;
+    chats::load_chat(&root, &chat_id)?; // validates the chat id (traversal guard)
     attachments::remove(&root, &chat_id, &att_id)?;
     Ok(Json(json!({ "ok": true })))
 }
@@ -402,7 +403,7 @@ pub async fn run_brief(
             req.base_url.as_deref(),
         )
     })?;
-    let cancel = claim_run(&state, &campaign_id)?;
+    let run = claim_run(&state, &campaign_id)?;
 
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Event>();
     let st = state.clone();
@@ -414,6 +415,7 @@ pub async fn run_brief(
             let _ = tx.send(ev);
         };
         let llm = RealLlm { resolved };
+        let cancel = run.flag.clone();
         let result = brief::run_brief(&st, &root, &cfg, &llm, &cancel, |e| match e {
             TurnEvent::TextDelta(t) => send(json!({ "type": "text_delta", "text": t })),
             TurnEvent::ToolStart { name, args_summary, diff } => {
@@ -426,7 +428,7 @@ pub async fn run_brief(
             TurnEvent::Todos(_) | TurnEvent::Question { .. } => {}
         })
         .await;
-        release_run(&st, &campaign_id);
+        drop(run);
         match result {
             Ok(()) => send(json!({ "type": "turn_done" })),
             Err(e) => send(json!({ "type": "error", "message": e.to_string() })),
@@ -466,9 +468,9 @@ pub async fn compact_chat(
             req.base_url.as_deref(),
         )
     })?;
-    let _cancel = claim_run(&state, &chat_id)?;
+    let run = claim_run(&state, &chat_id)?;
     let result = agent::compact::run_compact(&root, &chat_id, &resolved).await;
-    release_run(&state, &chat_id);
+    drop(run);
     let summary = result?;
     Ok(Json(json!({
         "summary": summary,
@@ -548,7 +550,16 @@ impl PermissionGate for SseGate {
             .json_data(&frame)
             .unwrap_or_else(|_| Event::default());
         let _ = self.tx.send(ev);
-        rx.await.unwrap_or(Decision::Deny)
+        // A closed stream (window reloaded/closed) can never deliver an
+        // approval — deny instead of parking the run forever.
+        tokio::select! {
+            r = rx => r.unwrap_or(Decision::Deny),
+            _ = self.tx.closed() => {
+                let mut asks = self.state.agent_asks.lock().unwrap_or_else(|e| e.into_inner());
+                asks.remove(&req.id);
+                Decision::Deny
+            }
+        }
     }
 
     async fn ask_user(&self, id: String, question: String, options: Vec<String>) -> Option<String> {
@@ -571,7 +582,14 @@ impl PermissionGate for SseGate {
             .json_data(&frame)
             .unwrap_or_else(|_| Event::default());
         let _ = self.tx.send(ev);
-        rx.await.ok()
+        tokio::select! {
+            r = rx => r.ok(),
+            _ = self.tx.closed() => {
+                let mut qs = self.state.agent_questions.lock().unwrap_or_else(|e| e.into_inner());
+                qs.remove(&id);
+                None
+            }
+        }
     }
 }
 
@@ -579,7 +597,7 @@ impl PermissionGate for SseGate {
 /// chats in the same world run concurrently) and by campaign id for the
 /// world-level Brief (which has no chat of its own). Err(Conflict) while
 /// another run already holds that key.
-fn claim_run(state: &AppState, key: &str) -> AppResult<Arc<AtomicBool>> {
+fn claim_run(state: &AppState, key: &str) -> AppResult<RunSlot> {
     let mut runs = state.agent_runs.lock().unwrap_or_else(|e| e.into_inner());
     if runs.contains_key(key) {
         return Err(AppError::Conflict(
@@ -588,12 +606,33 @@ fn claim_run(state: &AppState, key: &str) -> AppResult<Arc<AtomicBool>> {
     }
     let flag = Arc::new(AtomicBool::new(false));
     runs.insert(key.to_string(), flag.clone());
-    Ok(flag)
+    Ok(RunSlot {
+        state: state.clone(),
+        key: key.to_string(),
+        flag,
+    })
 }
 
-fn release_run(state: &AppState, key: &str) {
-    let mut runs = state.agent_runs.lock().unwrap_or_else(|e| e.into_inner());
-    runs.remove(key);
+/// A held run slot; released on drop, so a panicking run can't leave the
+/// chat stuck at "already working".
+struct RunSlot {
+    state: AppState,
+    key: String,
+    flag: Arc<AtomicBool>,
+}
+
+impl Drop for RunSlot {
+    fn drop(&mut self) {
+        let mut runs = self
+            .state
+            .agent_runs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // Only release our own slot, never a newer run under the same key.
+        if runs.get(&self.key).is_some_and(|f| Arc::ptr_eq(f, &self.flag)) {
+            runs.remove(&self.key);
+        }
+    }
 }
 
 pub async fn send_message(
@@ -627,7 +666,7 @@ pub async fn send_message(
         let _ = state
             .with_db(|conn| crate::llm::set_last_model(conn, &resolved.provider, &resolved.model));
     }
-    let cancel = claim_run(&state, &chat_id)?;
+    let run = claim_run(&state, &chat_id)?;
 
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Event>();
     let st = state.clone();
@@ -639,6 +678,7 @@ pub async fn send_message(
             let _ = tx.send(ev);
         };
         let llm = RealLlm { resolved };
+        let cancel = run.flag.clone();
         let gate = SseGate {
             state: st.clone(),
             chat_id: chat_id.clone(),
@@ -675,7 +715,7 @@ pub async fn send_message(
             },
         )
         .await;
-        release_run(&st, &chat_id);
+        drop(run);
         match result {
             Ok(()) => send(json!({ "type": "turn_done" })),
             Err(e) => send(json!({ "type": "error", "message": e.to_string() })),

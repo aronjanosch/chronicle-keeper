@@ -36,7 +36,7 @@ function Check({ checked, onChange, children, disabled }) {
 
 // ── Export ────────────────────────────────────────────────────────
 export function ExportPackModal() {
-  const topFolders = (store.vaultFolders || []).map((f) => f.path).filter((p) => p && !p.includes('/')).sort();
+  const topFolders = (store.vaultFolders || []).filter((p) => p && !p.includes('/')).sort();
   const [name, setName] = useState(store.campaign?.name || '');
   const [description, setDescription] = useState('');
   const [picked, setPicked] = useState(() => new Set(topFolders));

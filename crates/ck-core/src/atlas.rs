@@ -32,6 +32,9 @@ pub struct Pin {
     /// Number/letter shown in the seal instead of a glyph ("1", "B").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Keys this version doesn't know survive a save.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Real-world size of a map: its full image width spans `width` × `unit`
@@ -84,6 +87,8 @@ pub struct Region {
     pub color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 /// A preview card pinned open over the map: screen-space px inside the stage.
@@ -119,6 +124,8 @@ pub struct MapDoc {
     pub regions: Vec<Region>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinned_previews: Vec<PinnedPreview>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 const MAX_OBJECTS: usize = 2000;
@@ -265,8 +272,13 @@ pub fn list_maps(world_root: &Path) -> AppResult<Vec<MapDoc>> {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
-        if let Ok(doc) = serde_json::from_str::<MapDoc>(&text) {
-            maps.push(doc);
+        match serde_json::from_str::<MapDoc>(&text) {
+            Ok(doc) => maps.push(doc),
+            Err(e) => {
+                let id = path.file_stem().and_then(|s| s.to_str()).unwrap_or("map");
+                tracing::warn!("skipping unreadable map {}: {e}", path.display());
+                keep_corrupt_copy(&path, id, &text);
+            }
         }
     }
     maps.sort_by_key(|m| m.name.to_lowercase());
@@ -320,7 +332,13 @@ pub fn write_map_as(world_root: &Path, doc: &MapDoc, origin: &str) -> AppResult<
         snapshot(world_root, &doc.id, &before, origin);
     }
     let text = serde_json::to_string_pretty(doc).map_err(anyhow::Error::from)?;
-    std::fs::write(&path, text).map_err(anyhow::Error::from)?;
+    // Maps are rewritten on every drag; a crash mid-write must not truncate one.
+    let tmp = path.with_extension(format!("json.tmp-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::write(&tmp, text).map_err(anyhow::Error::from)?;
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(AppError::Internal(anyhow::anyhow!("save map: {e}")));
+    }
     Ok(())
 }
 
@@ -463,7 +481,9 @@ pub fn create_map(
     };
     let mut id = base.clone();
     let mut n = 2;
-    while map_path(world_root, &id)?.exists() {
+    // A deleted map's history may still sit in the trash-bound history dir;
+    // never let a new map inherit it.
+    while map_path(world_root, &id)?.exists() || history_dir(world_root, &id).exists() {
         id = format!("{base}-{n}");
         n += 1;
     }
@@ -513,6 +533,10 @@ pub fn delete_map(world_root: &Path, id: &str) -> AppResult<()> {
         if img.is_file() {
             let _ = crate::paths::move_to_trash(&img);
         }
+    }
+    let history = history_dir(world_root, id);
+    if history.is_dir() {
+        let _ = crate::paths::move_to_trash(&history);
     }
     // heal references: children move up to the deleted map's parent, pins
     // and regions pointing at it lose their gateway
@@ -793,6 +817,7 @@ mod tests {
 
         let mut read = read_map(&dir, &doc.id).unwrap();
         read.pins.push(Pin {
+            extra: Default::default(),
             id: "p1".into(),
             name: "Neverwinter".into(),
             kind: "place".into(),
@@ -827,6 +852,7 @@ mod tests {
         let doc = create_map(&dir, "Vale", &src, None, None).unwrap();
         let mut with_pin = read_map(&dir, &doc.id).unwrap();
         with_pin.pins.push(Pin {
+            extra: Default::default(),
             id: "p1".into(),
             name: "X".into(),
             kind: "place".into(),
@@ -860,6 +886,7 @@ mod tests {
         let leaf = create_map(&dir, "Town", &src, Some(mid.id.clone()), None).unwrap();
         let mut r = read_map(&dir, &root.id).unwrap();
         r.pins.push(Pin {
+            extra: Default::default(),
             id: "p1".into(),
             name: "Region".into(),
             kind: "place".into(),
@@ -889,12 +916,50 @@ mod tests {
     }
 
     #[test]
+    fn recreated_map_does_not_inherit_old_history() {
+        let dir = temp_world("rehist");
+        let src = fake_png(&dir, "a.png");
+        let doc = create_map(&dir, "Vale", &src, None, None).unwrap();
+        let mut m = read_map(&dir, &doc.id).unwrap();
+        m.name = "Vale (edited)".into();
+        write_map(&dir, &m).unwrap();
+        assert!(!list_history(&dir, &doc.id).unwrap().is_empty());
+        delete_map(&dir, &doc.id).unwrap();
+        let again = create_map(&dir, "Vale", &src, None, None).unwrap();
+        assert!(list_history(&dir, &again.id).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unknown_keys_survive_a_save() {
+        let dir = temp_world("extra");
+        let src = fake_png(&dir, "a.png");
+        let doc = create_map(&dir, "Vale", &src, None, None).unwrap();
+        let path = map_path(&dir, &doc.id).unwrap();
+        let mut v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        v["grid"] = serde_json::json!({ "size": 40 });
+        v["pins"] = serde_json::json!([{ "id": "p", "name": "P", "kind": "place", "x": 0.1, "y": 0.2, "note": "keep" }]);
+        std::fs::write(&path, v.to_string()).unwrap();
+        let mut m = read_map(&dir, &doc.id).unwrap();
+        m.name = "Renamed".into();
+        write_map(&dir, &m).unwrap();
+        let back: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(back["grid"]["size"], 40);
+        assert_eq!(back["pins"][0]["note"], "keep");
+        assert_eq!(back["name"], "Renamed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn moving_a_page_repoints_pins_and_keeps_anchor() {
         let dir = temp_world("mv");
         let src = fake_png(&dir, "a.png");
         let doc = create_map(&dir, "Vale", &src, None, Some("Places/Vale.md".into())).unwrap();
         let mut m = read_map(&dir, &doc.id).unwrap();
         let pin = |id: &str, page: &str| Pin {
+            extra: Default::default(),
             id: id.into(),
             name: id.into(),
             kind: "place".into(),
@@ -1171,6 +1236,7 @@ mod tests {
 
     fn region(id: &str, page: Option<&str>) -> Region {
         Region {
+            extra: Default::default(),
             id: id.into(),
             name: "Ashen Reach".into(),
             points: vec![[0.1, 0.1], [0.5, 0.1], [0.3, 0.6]],
@@ -1332,6 +1398,7 @@ mod tests {
     fn endpoints_resolve_pins_then_regions() {
         let mut doc = MapDoc::default();
         doc.pins.push(Pin {
+            extra: Default::default(),
             id: "p1".into(),
             name: "Keep".into(),
             kind: "place".into(),
@@ -1343,6 +1410,7 @@ mod tests {
             label: None,
         });
         doc.regions.push(Region {
+            extra: Default::default(),
             id: "r1".into(),
             name: "Marsh".into(),
             points: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],

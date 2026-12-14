@@ -1986,6 +1986,7 @@ fn ext_tools_timeline_relations_history_restore_and_map_edit() {
         name: "Reach".into(),
         image: "reach.png".into(),
         pins: vec![crate::atlas::Pin {
+            extra: Default::default(),
             id: "p1".into(),
             name: "Thornhold".into(),
             kind: "place".into(),

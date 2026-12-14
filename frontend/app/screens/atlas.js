@@ -7,7 +7,7 @@
 // the palette to mint codex pages. Maps persist as <world>/Atlas/<id>.json
 // with the art copied alongside; pages stay files-as-truth.
 import { html, useState, useEffect, useRef, useMemo, useCallback } from '../../vendor/htm-preact-standalone.mjs';
-import { navigate, openModal, apiFetch, apiBlob, store, setState, splitPageRef, fmtDateTime } from '../core.js';
+import { navigate, openModal, apiFetch, apiBlob, store, setState, splitPageRef, fmtDateTime, setOp } from '../core.js';
 import { loadAtlasMaps, createAtlasMap, saveAtlasMap, replaceAtlasMapArt, deleteAtlasMap, loadAtlasMapHistory, restoreAtlasMapVersion, pickMapImage, loadVaultTree, loadVaultLinks, createVaultPage, saveVaultPage, openCampaign } from '../actions.js';
 import { Shell, Sidebar, Topbar, useSidebarWidth, ResizeHandle } from '../shell.js';
 import { MeasureLayer, MeasureReadout, UNITS } from './atlasMeasure.js';
@@ -17,6 +17,7 @@ import { useDrawTools, DrawLayer, DrawPalette, TextEditor } from './atlasDraw.js
 import { createHistory } from './atlasHistory.js';
 import { RegionLayer, REGION_COLORS } from './atlasRegions.js';
 import { setPartOf } from './atlasGeom.js';
+import { kindForFolder } from '../folderKinds.js';
 import { PreviewLayer, useModifier } from './atlasPreview.js';
 import { pageHeadings, flashHeading } from './atlasPage.js';
 import { Icon, Btn, Empty, Spinner, PageBody, Input, Select, splitDoc, parseProps, openContextMenu } from '../ui.js';
@@ -26,11 +27,11 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 // ── pin kinds: wax-seal tone + engraved glyph per codex kind ──────
 export const PIN_KINDS = {
   place:   { ic: 'castle', tone: 'moss',     label: 'Place',   folder: 'Places' },
-  npc:     { ic: 'users',  tone: 'burgundy', label: 'Figure',  folder: 'NPCs' },
+  npc:     { ic: 'users',  tone: 'burgundy', label: 'NPC',     folder: 'NPCs' },
   faction: { ic: 'shield', tone: 'inkBlue',  label: 'Faction', folder: 'Factions' },
-  item:    { ic: 'gem',    tone: 'gilt',     label: 'Relic',   folder: 'Items' },
+  item:    { ic: 'gem',    tone: 'gilt',     label: 'Item',    folder: 'Items' },
   lore:    { ic: 'flame',  tone: 'ochre',    label: 'Lore',    folder: 'Lore' },
-  pc:      { ic: 'sword',  tone: 'burgundy', label: 'Party',   folder: 'Party' },
+  pc:      { ic: 'sword',  tone: 'burgundy', label: 'PC',      folder: 'Party' },
 };
 const PALETTE = ['place', 'npc', 'faction', 'item', 'lore', 'pc'];
 
@@ -318,11 +319,12 @@ function NewEntryPanel({ kind, onCreate, onLink, onCancel, busy, title = 'New pi
   // where the page lands — the GM's own folder tree, kind folder preselected
   // when it exists, vault root otherwise
   const folders = store.vaultFolders || [];
-  const [folder, setFolder] = useState(folders.includes(k.folder) ? k.folder : '');
+  const [folder, setFolder] = useState(() =>
+    folders.find((f) => kindForFolder(f.split('/').pop()) === kind) ?? (folders.includes(k.folder) ? k.folder : ''));
   const folderOptions = [
     { value: '', label: '(Codex top level)' },
     ...folders.map((f) => ({ value: f, label: f })),
-    ...(k.folder && !folders.includes(k.folder)
+    ...(k.folder && !folders.includes(k.folder) && !folders.some((f) => kindForFolder(f.split('/').pop()) === kind)
       ? [{ value: k.folder, label: `${k.folder} (new folder)` }] : []),
   ];
 
@@ -405,18 +407,22 @@ function NewEntryPanel({ kind, onCreate, onLink, onCancel, busy, title = 'New pi
 
 // Create-a-map form: name + the map art. In the Tauri shell "Choose image"
 // opens the native picker; in browser-dev the path is typed.
-function MapForm({ title, initialName, onCreate, onCancel, busy }) {
+function MapForm({ title, initialName, onCreate, onCancel, busy: outerBusy }) {
   const [name, setName] = useState(initialName || '');
   const [imagePath, setImagePath] = useState('');
   const [err, setErr] = useState(null);
+  const [sending, setSending] = useState(false);
+  const busy = outerBusy || sending;
   const pick = async () => {
     const p = await pickMapImage();
     if (p) setImagePath(p);
   };
   const submit = async () => {
-    setErr(null);
+    if (busy) return;
+    setErr(null); setSending(true);
     try { await onCreate(name.trim(), imagePath.trim()); }
     catch (e) { setErr(e.message); }
+    finally { setSending(false); }
   };
   return html`<div style=${{ width: 420, background: 'var(--surface-raised)', border: '1px solid var(--rule-strong)', borderRadius: 10, boxShadow: 'var(--shadow-raised)', overflow: 'hidden' }}>
     <div style=${{ padding: '13px 16px 11px', borderBottom: '1px solid var(--rule-soft)', display: 'flex', alignItems: 'center', gap: 9 }}>
@@ -558,6 +564,7 @@ function AtlasStage({ campaign, maps, initialMapId, initialPinId }) {
   const rootMap = maps.find((m) => m.id === initialMapId) || maps.find((m) => !m.parent) || maps[0];
   const [mapId, setMapId] = useState(rootMap.id);
   const [img, setImg] = useState(null);         // { url, w, h } for the current map art
+  const [artErr, setArtErr] = useState(null);
   const [view, setView] = useState(null);
   const [stage, setStage] = useState({ w: 1000, h: 700 });
   const [hover, setHover] = useState(null);
@@ -604,7 +611,8 @@ function AtlasStage({ campaign, maps, initialMapId, initialPinId }) {
 
   // current render values for the stable window-level drag handlers
   const live = useRef({});
-  live.current = { view, W, H, map };
+  // Mutators build on the newest doc, including writes the store hasn't caught up with.
+  live.current = { view, W, H, map: pending.current[map.id] || map };
 
   // deleted / missing map (e.g. after delete) — fall back to the root
   useEffect(() => { if (!byId[mapId]) setMapId(rootMap.id); }, [byId]);
@@ -642,16 +650,17 @@ function AtlasStage({ campaign, maps, initialMapId, initialPinId }) {
   // load the map art as a blob (an <img src> can't carry the auth header)
   useEffect(() => {
     let dead = false; let url = null;
-    setImg(null);
+    setImg(null); setArtErr(null);
     apiBlob(`/campaigns/${campaign.campaign_id}/atlas/maps/${encodeURIComponent(map.id)}/image`)
       .then((blob) => {
         if (dead) return;
         url = URL.createObjectURL(blob);
         const el = new Image();
         el.onload = () => { if (!dead) setImg({ url, w: el.naturalWidth, h: el.naturalHeight }); };
+        el.onerror = () => { if (!dead) setArtErr('The map art file can\'t be read as an image.'); };
         el.src = url;
       })
-      .catch((e) => console.warn('map art failed:', e));
+      .catch((e) => { if (!dead) setArtErr(e.message); });
     return () => { dead = true; if (url) URL.revokeObjectURL(url); };
   }, [map.id, map.image, map.art_seq]);
 
@@ -878,7 +887,14 @@ function AtlasStage({ campaign, maps, initialMapId, initialPinId }) {
     setHistTick((n) => n + 1);
     return saveAtlasMap(next);
   };
-  const persist = (next) => commitDoc(next).catch((e) => console.warn('saveAtlasMap failed:', e));
+  const saveFailed = (e) => {
+    setOp(`Couldn't save the map: ${e.message}`, 'err');
+    // Drop the optimistic doc so the screen shows what is really on disk.
+    pending.current[map.id] = null;
+    loadAtlasMaps(campaign.campaign_id).catch(() => {});
+  };
+  const persist = (next) => commitDoc(next).catch(saveFailed);
+  const latestMap = () => pending.current[map.id] || map;
   live.current.commit = persist;
   useEffect(() => { pending.current[map.id] = null; }, [map]);
 
@@ -887,7 +903,7 @@ function AtlasStage({ campaign, maps, initialMapId, initialPinId }) {
     const next = { ...(pending.current[map.id] || map), pinned_previews };
     if (!pinned_previews.length) delete next.pinned_previews;
     pending.current[map.id] = next;
-    saveAtlasMap(next).catch((e) => console.warn('saveAtlasMap failed:', e));
+    saveAtlasMap(next).catch(saveFailed);
   };
 
   const runTransaction = async (fn) => {
@@ -906,7 +922,7 @@ function AtlasStage({ campaign, maps, initialMapId, initialPinId }) {
     if (cur.pinned_previews?.length) doc.pinned_previews = cur.pinned_previews; else delete doc.pinned_previews;
     pending.current[map.id] = doc;
     setHistTick((n) => n + 1);
-    saveAtlasMap(doc).catch((e) => console.warn('saveAtlasMap failed:', e));
+    saveAtlasMap(doc).catch(saveFailed);
   };
   const historyRef = useRef(null);
   historyRef.current = stepHistory;
@@ -957,11 +973,11 @@ function AtlasStage({ campaign, maps, initialMapId, initialPinId }) {
 
   // ── regions: polygons that own a place page ──
   const saveRegion = (r) => {
-    const cur = map.regions || [];
-    persist({ ...map, regions: cur.some((x) => x.id === r.id) ? cur.map((x) => (x.id === r.id ? r : x)) : [...cur, r] });
+    const cur = latestMap().regions || [];
+    persist({ ...latestMap(), regions: cur.some((x) => x.id === r.id) ? cur.map((x) => (x.id === r.id ? r : x)) : [...cur, r] });
   };
   const removeRegion = (id) => {
-    persist({ ...map, regions: (map.regions || []).filter((r) => r.id !== id) });
+    persist({ ...latestMap(), regions: (latestMap().regions || []).filter((r) => r.id !== id) });
     setPanel((p) => (p && p.regionId === id ? null : p));
   };
   const openRegion = (r) => {
@@ -987,7 +1003,7 @@ function AtlasStage({ campaign, maps, initialMapId, initialPinId }) {
       setNewRegion(null);
       setPanel({ pagePath: page.path, regionId: n.region.id, kind: 'place', name: nm });
     } catch (e) {
-      console.warn('create region page failed:', e);
+      setOp(`Couldn't create the page: ${e.message}`, 'err');
     } finally {
       setBusy(false);
     }
@@ -1043,11 +1059,11 @@ function AtlasStage({ campaign, maps, initialMapId, initialPinId }) {
     try {
       const page = await createVaultPage(nm, n.pin.kind, folder || null);
       const pin = { ...n.pin, name: nm, page: page.path };
-      persist({ ...map, pins: [...(map.pins || []), pin] });
+      persist({ ...latestMap(), pins: [...(latestMap().pins || []), pin] });
       setNewEntry(null);
       setPanel({ pagePath: pin.page, pinId: pin.id, kind: pin.kind, name: pin.name });
     } catch (e) {
-      console.warn('create page failed:', e);
+      setOp(`Couldn't create the page: ${e.message}`, 'err');
     } finally {
       setBusy(false);
     }
@@ -1057,13 +1073,13 @@ function AtlasStage({ campaign, maps, initialMapId, initialPinId }) {
   const commitLink = (n, page) => {
     const kind = PIN_KINDS[page.kind] ? page.kind : n.pin.kind;
     const pin = { ...n.pin, name: page.title, kind, page: page.path };
-    persist({ ...map, pins: [...(map.pins || []), pin] });
+    persist({ ...latestMap(), pins: [...(latestMap().pins || []), pin] });
     setNewEntry(null);
     setPanel({ pagePath: pin.page, pinId: pin.id, kind: pin.kind, name: pin.name });
   };
 
   const patchPin = (pinId, patch) => {
-    persist({ ...map, pins: (map.pins || []).map((p) => {
+    persist({ ...latestMap(), pins: (latestMap().pins || []).map((p) => {
       if (p.id !== pinId) return p;
       const next = { ...p, ...patch };
       for (const k of ['icon', 'label', 'to']) if (!next[k]) delete next[k];
@@ -1074,12 +1090,12 @@ function AtlasStage({ campaign, maps, initialMapId, initialPinId }) {
   const setPinHeading = (heading) => {
     if (!panel?.pinId) return;
     const page = heading ? `${panel.pagePath}#${heading}` : panel.pagePath;
-    persist({ ...map, pins: (map.pins || []).map((p) => (p.id === panel.pinId ? { ...p, page } : p)) });
+    persist({ ...latestMap(), pins: (latestMap().pins || []).map((p) => (p.id === panel.pinId ? { ...p, page } : p)) });
     setPanel((p) => p && { ...p, heading });
   };
 
   const removePin = (pinId) => {
-    persist({ ...map, pins: (map.pins || []).filter((p) => p.id !== pinId) });
+    persist({ ...latestMap(), pins: (latestMap().pins || []).filter((p) => p.id !== pinId) });
     setPanel(null);
   };
 
@@ -1090,7 +1106,7 @@ function AtlasStage({ campaign, maps, initialMapId, initialPinId }) {
     try {
       const child = await createAtlasMap(name, imagePath, f.parent, f.page);
       if (f.bindPin) {
-        persist({ ...map, pins: (map.pins || []).map((p) => (p.id === f.bindPin ? { ...p, to: child.id } : p)) });
+        persist({ ...latestMap(), pins: (latestMap().pins || []).map((p) => (p.id === f.bindPin ? { ...p, to: child.id } : p)) });
         setPanel((p) => (p ? { ...p, to: child.id } : p));
       } else {
         // a new top-level map — jump straight onto it
@@ -1126,6 +1142,8 @@ function AtlasStage({ campaign, maps, initialMapId, initialPinId }) {
       await deleteAtlasMap(map.id);
       setSettings(false); setPanel(null); setNewEntry(null);
       navigate('atlas', { id: campaign.campaign_id, ...(parent ? { map: parent } : {}) });
+    } catch (e) {
+      setOp(`Couldn't delete the map: ${e.message}`, 'err');
     } finally {
       setBusy(false);
     }
@@ -1149,7 +1167,13 @@ function AtlasStage({ campaign, maps, initialMapId, initialPinId }) {
         background: 'radial-gradient(circle at 50% 40%, #ECE3CB, #DCCFB0)',
         cursor: placing || measure || draw.tool ? 'crosshair' : 'grab' }}>
 
-      ${!img && html`<div style=${{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}><${Spinner} size=${22} /></div>`}
+      ${!img && !artErr && html`<div style=${{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}><${Spinner} size=${22} /></div>`}
+      ${!img && artErr && html`<div style=${{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 12 }}>
+        <${Empty} icon="map" title="Map art missing">
+          ${artErr} It may have been moved or deleted from the world's <code>Atlas/</code> folder.
+        </${Empty}>
+        <${Btn} kind="primary" icon="upload" onClick=${() => setSettings(true)}>Replace art</${Btn}>
+      </div>`}
 
       ${img && view && html`<div ref=${layerRef} style=${{ position: 'absolute', top: 0, left: 0, width: W, height: H,
         transform: `translate(${view.tx}px, ${view.ty}px) scale(${view.zoom})`, transformOrigin: '0 0',
@@ -1288,7 +1312,7 @@ function AtlasStage({ campaign, maps, initialMapId, initialPinId }) {
       </div>`}
 
       <${ModeChip} label=${modeLabel} onExit=${leaveTools} />
-      <${TipBar} show=${!!img && pins.length > 0 && !anyTool} />
+      <${TipBar} show=${!!img && !anyTool} empty=${!(map.pins || []).length && !(map.regions || []).length} />
       ${helpOpen && html`<${ShortcutSheet} onClose=${() => setHelpOpen(false)} />`}
 
       ${placing && html`<div style=${{ position: 'absolute', top: 16, left: '50%', transform: 'translateX(-50%)', zIndex: 95,
@@ -1301,7 +1325,7 @@ function AtlasStage({ campaign, maps, initialMapId, initialPinId }) {
       </div>`}
 
       ${measure && html`<${MeasureReadout} pts=${measure.pts} W=${W} H=${H} scale=${map.scale}
-        onCalibrate=${(scale) => persist({ ...map, scale })}
+        onCalibrate=${(scale) => persist({ ...latestMap(), scale })}
         onUndo=${() => setMeasure((m) => ({ pts: m.pts.slice(0, -1) }))}
         onClear=${() => setMeasure({ pts: [] })} onClose=${() => setMeasure(null)} />`}
 
@@ -1312,7 +1336,7 @@ function AtlasStage({ campaign, maps, initialMapId, initialPinId }) {
 
       ${''/* zoom controls — pinned LEFT so the panel never shoves them */}
       <div style=${{ position: 'absolute', bottom: 16, left: 14, zIndex: 88, display: 'flex', flexDirection: 'column', background: 'var(--surface-raised)', border: '1px solid var(--rule)', borderRadius: 8, boxShadow: 'var(--shadow-card)', overflow: 'hidden' }}>
-        ${[['plus', () => zoomBy(1.4), ''], ['compass', () => { setAnim(true); if (img) setView(fitView(stage, img.w, img.h)); }, 'Fit map'], ['x', () => zoomBy(1 / 1.4), ''], ['ruler', toggleMeasure, 'Measure distance'], ['edit', toggleDraw, 'Draw on the map']].map((b, i) => html`
+        ${[['plus', () => zoomBy(1.4), 'Zoom in'], ['compass', () => { setAnim(true); if (img) setView(fitView(stage, img.w, img.h)); }, 'Fit map'], ['minus', () => zoomBy(1 / 1.4), 'Zoom out'], ['ruler', toggleMeasure, 'Measure distance'], ['edit', toggleDraw, 'Draw on the map']].map((b, i) => html`
           <button key=${i} onClick=${b[1]} title=${b[2]} style=${{ width: 34, height: 34, display: 'flex', alignItems: 'center', justifyContent: 'center', color: (i === 3 && measure) || (i === 4 && drawOpen) ? 'var(--burgundy)' : 'var(--ink-soft)', borderBottom: i < 4 ? '1px solid var(--rule-soft)' : 'none', background: (i === 3 && measure) || (i === 4 && drawOpen) ? 'var(--paper-deep)' : 'transparent', borderLeft: 'none', borderRight: 'none', borderTop: 'none', cursor: 'pointer' }}>
             <${Icon} name=${b[0]} size=${i === 1 ? 15 : 14} />
           </button>`)}
@@ -1332,7 +1356,7 @@ function AtlasStage({ campaign, maps, initialMapId, initialPinId }) {
             </div>`)}
           </div>
           <div style=${{ padding: '7px 12px', borderTop: '1px solid var(--rule-soft)', background: 'var(--paper-deep)', fontSize: 11, color: 'var(--ink-faint)', fontStyle: 'italic', fontFamily: 'var(--font-display)' }}>
-            Creates a codex page of that kind.
+            Creates a Codex page of that kind.
           </div>
         </div>`}
         <button onClick=${() => { setPaletteOpen((o) => !o); setPlacing(null); setGhost(null); draw.setTool(null); setDrawOpen(false); }} style=${{
@@ -1400,8 +1424,8 @@ export function AtlasScreen({ store: s }) {
 
   let body;
   if (!c.vault_path) {
-    body = html`<${Empty} icon="map" title="The Atlas needs a vault">
-      Attach a vault folder to this world first — map pins live as codex pages.
+    body = html`<${Empty} icon="map" title="The Atlas needs a Codex">
+      Attach a Codex folder to this world first — map pins live as Codex pages.
     </${Empty}>`;
   } else if (!loaded) {
     body = html`<div style=${{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><${Spinner} size=${22} /></div>`;

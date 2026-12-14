@@ -442,7 +442,11 @@ export function GraphCanvas({ nodes, edges, onOpen, onNodeMenu, focusPath, hidde
     canvas.addEventListener('contextmenu', onCtx);
     canvas.addEventListener('wheel', onWheel, { passive: false });
     window.addEventListener('resize', onResize);
+    // The host also changes width without a window resize (rail toggle, panels).
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(onResize) : null;
+    ro?.observe(host);
     return () => {
+      ro?.disconnect();
       cancelAnimationFrame(st.raf);
       cancelAnimationFrame(focusRaf);
       canvas.removeEventListener('mousedown', onDown);

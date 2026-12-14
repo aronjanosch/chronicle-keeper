@@ -54,6 +54,8 @@ export function brushHitsShape(d, center, radius, W, H, zoom = 1) {
 
 // Apply one brush dab to a map's drawings + texts. `changed` is false when
 // nothing was touched, so the caller can skip a store write.
+const freshId = () => `d${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+
 export function eraseAt({ drawings, texts }, center, radius, W, H, zoom = 1) {
   let changed = false;
   const nextDrawings = [];
@@ -62,7 +64,8 @@ export function eraseAt({ drawings, texts }, center, radius, W, H, zoom = 1) {
       const runs = splitStrokeByBrush(d.points, center, radius, W, H);
       if (runs === null) { nextDrawings.push(d); continue; }
       changed = true;
-      runs.forEach((points, i) => nextDrawings.push({ ...d, id: i === 0 ? d.id : `${d.id}.${i}`, points }));
+      // Fresh ids for split-off runs: suffixing (`id.1`) collides across dabs and grows past the id limit.
+      runs.forEach((points, i) => nextDrawings.push({ ...d, id: i === 0 ? d.id : freshId(), points }));
     } else if (brushHitsShape(d, center, radius, W, H, zoom)) {
       changed = true;
     } else nextDrawings.push(d);

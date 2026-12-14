@@ -35,8 +35,15 @@ const TIP_KEY = 'ck_atlas_tip_seen';
 const seen = () => { try { return localStorage.getItem(TIP_KEY) === '1'; } catch (_) { return false; } };
 
 // Shown once, until dismissed: the two things you can't discover by looking.
-export function TipBar({ show }) {
+export function TipBar({ show, empty }) {
   const [gone, setGone] = useState(seen);
+  // A fresh map always gets the basics; the hover tip is dismissible.
+  if (show && empty) {
+    return html`<div style=${{ ...pill, bottom: 22, background: 'var(--surface-raised)', color: 'var(--ink-soft)',
+      border: '1px solid var(--rule-strong)', boxShadow: 'var(--shadow-card)' }}>
+      <span><b>Drop a pin</b> (bottom right) for each place · <b>R</b> draws a region · right-click a pin to link it to another map · <b>?</b> for shortcuts</span>
+    </div>`;
+  }
   if (!show || gone) return null;
   const dismiss = () => { try { localStorage.setItem(TIP_KEY, '1'); } catch (_) { /* private mode */ } setGone(true); };
   return html`<div onMouseDown=${(e) => e.stopPropagation()} style=${{ ...pill, bottom: 22, background: 'var(--surface-raised)', color: 'var(--ink-soft)',

@@ -2351,6 +2351,155 @@ async fn undoing_a_delete_leaves_no_copy_in_the_trash() {
     std::fs::remove_dir_all(&root).ok();
 }
 
+#[test]
+fn previews_refuse_actions_that_would_fail() {
+    let (state, root, cfg) = fixture_world("previewfail");
+    std::fs::create_dir_all(root.join("Codex/Places")).unwrap();
+    std::fs::write(
+        root.join("Codex/Ashfall.md"),
+        "---\nkind: place\n---\n\nAsh.\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("Codex/Places/Ashfall.md"), "x\n").unwrap();
+    let ctx = tools::ToolCtx {
+        state: &state,
+        world_root: &root,
+        cfg: &cfg,
+    };
+    // Same name elsewhere: create would be refused at dispatch.
+    let err = tools::gate_preview(
+        &ctx,
+        "create_page",
+        &json!({ "path": "NPCs/Thornhold.md", "content": "x" }),
+    )
+    .unwrap_err();
+    assert!(err.contains("already exists"), "{err}");
+    // Rename / move onto an existing page.
+    assert!(tools::gate_preview(
+        &ctx,
+        "rename_page",
+        &json!({ "path": "Thornhold.md", "new_name": "Ashfall" }),
+    )
+    .is_err());
+    assert!(tools::gate_preview(
+        &ctx,
+        "move_page",
+        &json!({ "path": "Ashfall.md", "new_folder": "Places" }),
+    )
+    .is_err());
+    // Delete card: lowercase verb, undo note.
+    let d = tools::gate_preview(&ctx, "delete_page", &json!({ "path": "Thornhold.md" })).unwrap();
+    assert!(d["summary"]
+        .as_str()
+        .unwrap()
+        .starts_with("delete Thornhold.md"));
+    assert!(d["note"].as_str().unwrap().contains("undoable"));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn trash_restore_preview_is_an_action_card_not_a_diff() {
+    let (state, root, cfg) = fixture_world("restorecard");
+    let vault_root = cfg.codex_dir(&root);
+    let id =
+        crate::trash::trash_paths(&root, &vault_root, &[("Thornhold.md".into(), false)]).unwrap();
+    let ctx = tools::ToolCtx {
+        state: &state,
+        world_root: &root,
+        cfg: &cfg,
+    };
+    let d = tools::gate_preview(
+        &ctx,
+        "restore_page",
+        &json!({ "source": "trash", "id": id }),
+    )
+    .unwrap();
+    assert!(d.get("new").is_none());
+    assert_eq!(d["path"], "Thornhold.md");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn get_backlinks_resolves_names_and_reports_missing_pages() {
+    let (state, root, cfg) = fixture_world("backlinks");
+    std::fs::create_dir_all(root.join("Codex/NPCs")).unwrap();
+    std::fs::write(root.join("Codex/NPCs/Baron Aldric.md"), "The baron.\n").unwrap();
+    std::fs::write(
+        root.join("Codex/Thornhold.md"),
+        "---\nkind: place\n---\n\nRuled by [[Baron Aldric]].\n",
+    )
+    .unwrap();
+    let vault_root = cfg.codex_dir(&root);
+    state
+        .with_index(&vault_root, |conn| {
+            crate::store::index::rebuild(conn, &vault_root).ok();
+        })
+        .unwrap();
+    let ctx = tools::ToolCtx {
+        state: &state,
+        world_root: &root,
+        cfg: &cfg,
+    };
+    for path in ["NPCs/Baron Aldric.md", "NPCs/Baron Aldric", "Baron Aldric"] {
+        let out = tools::dispatch(&ctx, "get_backlinks", &json!({ "path": path })).unwrap();
+        assert!(out.contains("Thornhold.md"), "{path}: {out}");
+    }
+    let err = tools::dispatch(&ctx, "get_backlinks", &json!({ "path": "Nobody" })).unwrap_err();
+    assert!(err.to_lowercase().contains("not found"), "{err}");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn digest_marks_gm_only_pages() {
+    let (_state, root, cfg) = fixture_world("digestgm");
+    std::fs::write(
+        root.join("Codex/Cult.md"),
+        "---\nkind: faction\ngm_only: true\n---\n\nSecret.\n",
+    )
+    .unwrap();
+    let digest = context::digest(&root, &cfg);
+    let line = digest.lines().find(|l| l.contains("Cult.md")).unwrap();
+    assert!(line.contains("[GM ONLY]"), "{line}");
+    let line = digest.lines().find(|l| l.contains("Thornhold.md")).unwrap();
+    assert!(!line.contains("GM ONLY"), "{line}");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn attachment_over_the_limit_writes_no_file() {
+    let (_state, root, _cfg) = fixture_world("attlimit");
+    let chat = chats::create_chat(&root).unwrap();
+    for i in 0..10 {
+        attachments::add_file(&root, &chat.id, &format!("n{i}.txt"), "x").unwrap();
+    }
+    let dir = root.join(".ck");
+    let count_files = || {
+        walk(&dir)
+            .into_iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "txt"))
+            .count()
+    };
+    let before = count_files();
+    assert!(attachments::add_file(&root, &chat.id, "extra.txt", "x").is_err());
+    assert_eq!(count_files(), before);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+fn walk(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                out.extend(walk(&p));
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
 // ── Live skill / behaviour evals (manual, not CI) ────────────────────────────
 //   CK_EVAL_PROVIDER=ollama CK_EVAL_MODEL=qwen3:8b CK_EVAL_BASE=http://127.0.0.1:11434 \
 //   cargo test -p ck-core --lib eval_ -- --ignored --nocapture

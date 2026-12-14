@@ -83,7 +83,7 @@ pub fn read_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "read_page".into(),
-            description: "Read one Codex page (frontmatter + body) by vault-relative path.".into(),
+            description: "Read one Codex page (frontmatter + body) by Codex-relative path.".into(),
             schema: obj(json!({ "path": { "type": "string" } }), &["path"]),
         },
         ToolDef {
@@ -249,7 +249,7 @@ pub fn write_tools() -> Vec<ToolDef> {
                     "x": { "type": "number" },
                     "y": { "type": "number" },
                     "near": { "type": "string", "description": "existing pin or region name to place beside" },
-                    "page": { "type": "string", "description": "vault-relative page path to link" }
+                    "page": { "type": "string", "description": "Codex-relative page path to link" }
                 }),
                 &["map", "name"],
             ),
@@ -259,7 +259,7 @@ pub fn write_tools() -> Vec<ToolDef> {
             description: "Create a new Codex page. Full file content including `---` frontmatter (kind, summary). Timeline event pages (kind: event) go in Events/. Errors if the page already exists.".into(),
             schema: obj(
                 json!({
-                    "path": { "type": "string", "description": "vault-relative, e.g. NPCs/Baron Aldric.md" },
+                    "path": { "type": "string", "description": "Codex-relative, e.g. NPCs/Baron Aldric.md" },
                     "content": { "type": "string" }
                 }),
                 &["path", "content"],
@@ -360,7 +360,7 @@ pub fn structural_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "move_page".into(),
-            description: "Move a Codex page into a different folder (filename unchanged). Pass new_folder as vault-relative; empty string = Codex root.".into(),
+            description: "Move a Codex page into a different folder (filename unchanged). Pass new_folder as Codex-relative; empty string = Codex root.".into(),
             schema: obj(
                 json!({
                     "path": { "type": "string" },
@@ -376,7 +376,7 @@ pub fn structural_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "create_folder".into(),
-            description: "Create an empty folder in the Codex by vault-relative path.".into(),
+            description: "Create an empty folder in the Codex by Codex-relative path.".into(),
             schema: obj(json!({ "path": { "type": "string" } }), &["path"]),
         },
     ]
@@ -515,7 +515,7 @@ pub fn foundry_tools() -> Vec<ToolDef> {
 pub fn shell_tools() -> Vec<ToolDef> {
     vec![ToolDef {
         name: "run_command".into(),
-        description: "Run a shell command in the world folder (grep/awk/sed/ls over the vault, batch text surgery). Runs via /bin/sh -c with cwd = world root, 60s timeout, output capped. Always asks the user per call.".into(),
+        description: "Run a shell command in the world folder (grep/awk/sed/ls over the Codex, batch text surgery). Runs via /bin/sh -c with cwd = world root, 60s timeout, output capped. Always asks the user per call.".into(),
         schema: json!({
             "type": "object",
             "properties": { "command": { "type": "string" } },
@@ -834,8 +834,13 @@ fn foundry_preview(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Value,
         "foundry_create_actor" => {
             let t = str_arg("actor_type");
             let t = if t.is_empty() { "npc" } else { t };
+            let stats = if args.get("system").is_some_and(|v| v.is_object()) {
+                "with stats"
+            } else {
+                "bare stub"
+            };
             format!(
-                "create actor “{}” ({t}) in FoundryVTT — bare stub, no remote undo",
+                "create actor “{}” ({t}) in FoundryVTT — {stats}, no remote undo",
                 str_arg("name")
             )
         }
@@ -1223,6 +1228,13 @@ fn write_preview(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Value, S
                     "Page already exists: {path} — use edit_page or write_page."
                 ));
             }
+            // Same check as the dispatch, so the user isn't asked to approve
+            // a create that will be refused.
+            if let Some(existing) = vault::find_page(&vault_root, &path) {
+                return Err(format!(
+                    "A page for that name already exists at {existing} — edit it instead."
+                ));
+            }
             Ok(json!({ "path": path, "old": Value::Null, "new": cap_preview(&str_arg("content")) }))
         }
         "edit_page" => {
@@ -1296,18 +1308,29 @@ fn structural_preview(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Val
                 return Err("missing 'path'".into());
             }
             Ok(
-                json!({ "path": p, "action": "create_folder", "summary": format!("Create folder {p}/") }),
+                json!({ "path": p, "action": "create_folder", "summary": format!("create folder {p}/") }),
             )
         }
         "delete_page" => {
             let path = norm_md_path(&str_arg("path"));
             vault::read_page(&vault_root, &path).map_err(|_| format!("Page not found: {path}"))?;
-            Ok(json!({ "path": path, "action": "delete", "summary": format!("Delete {path}") }))
+            let n = backlink_count(ctx, &vault_root, &path);
+            let links = match n {
+                0 => String::new(),
+                1 => " (1 page links to it)".to_string(),
+                n => format!(" ({n} pages link to it)"),
+            };
+            Ok(json!({
+                "path": path, "action": "delete",
+                "summary": format!("delete {path}{links}"),
+                "note": "Moves to the Trash — undoable.",
+            }))
         }
         "rename_page" => {
             let path = norm_md_path(&str_arg("path"));
             vault::read_page(&vault_root, &path).map_err(|_| format!("Page not found: {path}"))?;
             let to = rename_target(&path, &str_arg("new_name"))?;
+            ensure_free(&vault_root, &path, &to)?;
             let n = backlink_count(ctx, &vault_root, &path);
             let links = if n == 0 {
                 String::new()
@@ -1316,20 +1339,35 @@ fn structural_preview(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Val
             };
             Ok(json!({
                 "path": path, "to": to, "action": "rename",
-                "summary": format!("Rename {} → {}{}", stem(&path), stem(&to), links),
+                "summary": format!("rename {} → {}{}", stem(&path), stem(&to), links),
             }))
         }
         "move_page" => {
             let path = norm_md_path(&str_arg("path"));
             vault::read_page(&vault_root, &path).map_err(|_| format!("Page not found: {path}"))?;
             let to = move_target(&path, &str_arg("new_folder"));
+            ensure_free(&vault_root, &path, &to)?;
             Ok(json!({
                 "path": path, "to": to, "action": "move",
-                "summary": format!("Move {path} → {to}"),
+                "summary": format!("move {path} → {to}"),
             }))
         }
         other => Err(format!("not a structural tool: {other}")),
     }
+}
+
+/// The rename/move destination must be free (`vault::move_entry` refuses
+/// otherwise) — fail at preview time instead of after approval.
+fn ensure_free(vault_root: &std::path::Path, from: &str, to: &str) -> Result<(), String> {
+    if from == to {
+        return Err(format!("{from} is already there."));
+    }
+    if vault_root.join(to).exists() {
+        return Err(format!(
+            "Already exists: {to} — pick another name or folder."
+        ));
+    }
+    Ok(())
 }
 
 fn gm_badge(vault_root: &std::path::Path, path: &str) -> &'static str {
@@ -1508,8 +1546,14 @@ pub fn dispatch(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<String, S
             Ok(lines.join("\n"))
         }
         "get_backlinks" => {
-            let path = str_arg("path");
             let vault_root = ctx.cfg.codex_dir(ctx.world_root);
+            let wanted = norm_md_path(&str_arg("path"));
+            let path = if vault::read_page(&vault_root, &wanted).is_ok() {
+                wanted
+            } else {
+                vault::find_page(&vault_root, &wanted)
+                    .ok_or_else(|| not_found_with_suggestions(&vault_root, &wanted))?
+            };
             let links = ctx
                 .state
                 .with_index(&vault_root, |conn| index::sources_linking_to(conn, &path))

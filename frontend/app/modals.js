@@ -305,7 +305,7 @@ function ProviderModal({ id }) {
 // ── Confirm dialog ────────────────────────────────────────────────
 // In-app replacement for window.confirm(), which the Tauri webview does not
 // reliably support (it returns false, so the action never fires).
-function ConfirmModal({ title = 'Are you sure?', message, confirmLabel = 'Delete', onConfirm }) {
+function ConfirmModal({ title = 'Are you sure?', message, confirmLabel = 'Delete', onConfirm, cancelLabel = 'Cancel', onCancel }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(null);
   async function go() {
@@ -314,7 +314,7 @@ function ConfirmModal({ title = 'Are you sure?', message, confirmLabel = 'Delete
     catch (e) { setErr(e.message); setBusy(false); }
   }
   return html`<${ModalShell} title=${title} footer=${html`
-    <${Btn} kind="ghost" disabled=${busy} onClick=${closeModal}>Cancel</${Btn}>
+    <${Btn} kind="ghost" disabled=${busy} onClick=${() => { closeModal(); if (onCancel) onCancel(); }}>${cancelLabel}</${Btn}>
     <${Btn} kind="primary" disabled=${busy} onClick=${go}>${busy ? 'Working…' : confirmLabel}</${Btn}>`}>
     ${err && html`<div style=${{ color: 'var(--burgundy-700)', fontSize: 13 }}>${err}</div>`}
     <div style=${{ fontSize: 13.5, color: 'var(--ink-soft)', lineHeight: 1.5 }}>${message}</div>

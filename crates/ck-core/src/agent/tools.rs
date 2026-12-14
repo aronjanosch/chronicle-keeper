@@ -2413,6 +2413,7 @@ fn plan_pin(ctx: &ToolCtx<'_>, args: &Value) -> Result<PinPlan, String> {
         None => format!("place pin “{name}” [{kind}] on “{}” at {at}", doc.name),
     };
     doc.pins.push(crate::atlas::Pin {
+        extra: Default::default(),
         id,
         name: name.to_string(),
         kind: kind.to_string(),
@@ -2637,6 +2638,7 @@ mod tests {
             unit: "mi".into(),
         });
         let pin = |id: &str, name: &str, x: f64, y: f64| crate::atlas::Pin {
+            extra: Default::default(),
             id: id.into(),
             name: name.into(),
             kind: "place".into(),
@@ -2652,6 +2654,7 @@ mod tests {
             pin("b", "Ashford", 0.75, 0.5),
         ];
         doc.regions = vec![crate::atlas::Region {
+            extra: Default::default(),
             id: "r1".into(),
             name: "Marsh".into(),
             points: vec![[0.0, 0.0], [0.5, 0.0], [0.5, 0.5], [0.0, 0.5]],

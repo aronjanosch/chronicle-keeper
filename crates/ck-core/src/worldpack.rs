@@ -1351,6 +1351,7 @@ mod tests {
             ("vale", Some("realm"), "Places/Vale.md#Hooks", Some("vale")),
         ] {
             let doc = MapDoc {
+                extra: Default::default(),
                 id: id.into(),
                 name: id.into(),
                 image: format!("{id}.png"),
@@ -1362,6 +1363,7 @@ mod tests {
                 regions: vec![],
                 pinned_previews: vec![],
                 pins: vec![Pin {
+                    extra: Default::default(),
                     id: "p".into(),
                     name: "Vale".into(),
                     kind: "place".into(),

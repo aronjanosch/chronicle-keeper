@@ -197,7 +197,10 @@ function FoundryCard() {
       const payload = { server_url: f.server_url.trim(), user_id: f.user_id.trim() };
       if (f.password) payload.password = f.password; // omit to keep the stored one
       await saveFoundrySettings(payload, scopeId);
-      setF((s) => ({ ...s, password: '', password_set: s.password_set || !!s.password, own: true }));
+      // Re-read: "(saved)" must reflect the password this scope now holds,
+      // not one the form showed as inherited from the default.
+      const fresh = await loadFoundrySettings(scopeId);
+      setF((s) => ({ ...s, password: '', password_set: !!fresh.password_set, own: true }));
       setOp(scopeId ? `Bridge saved for “${world.name}”` : 'Foundry settings saved', 'done');
     } catch (e) { setOp(e.message, 'err'); } finally { setBusy(''); }
   }

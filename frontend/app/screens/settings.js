@@ -3,7 +3,7 @@ import { html, useState, useEffect } from '../../vendor/htm-preact-standalone.mj
 import { store, setOp, openModal, setState, navigate } from '../core.js';
 import { loadConfig, saveConfig, loadLlmProviders, loadPromptTemplates, deletePromptTemplate, restorePromptDefaults, pingLlmProvider, revealPath, loadFoundrySettings, saveFoundrySettings, testFoundry, syncFoundry, loadAsrProviders } from '../actions.js';
 import { Shell, Sidebar, Topbar } from '../shell.js';
-import { Icon, Btn } from '../ui.js';
+import { Icon, Btn, OllamaHelp } from '../ui.js';
 
 function Row({ label, hint, children }) {
   return html`<div style=${{ display: 'grid', gridTemplateColumns: '220px 1fr', gap: 24, padding: '14px 0', borderBottom: '1px solid var(--rule-soft)' }}>
@@ -396,6 +396,7 @@ export function SettingsScreen({ store }) {
           </${Row}>
           <div style=${{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 12 }}>
             ${providers.map((p) => html`<${ProviderCard} key=${p.id} p=${p} live=${pings[p.id]} />`)}
+            ${pings.ollama === false && html`<${OllamaHelp} model=${providers.find((p) => p.id === 'ollama')?.default_model} />`}
           </div>
         </${SettingsCard}>
 

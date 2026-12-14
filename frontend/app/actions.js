@@ -1084,8 +1084,9 @@ export async function saveLlmProvider(id, body) {
   return result;
 }
 
-export function testLlmProvider(id, model) {
-  return apiJson(`/llm-providers/${id}/test`, 'POST', { model: model || null });
+// Tests what the dialog shows: typed-but-unsaved key/base/model override the saved ones.
+export function testLlmProvider(id, { model, apiKey, apiBase } = {}) {
+  return apiJson(`/llm-providers/${id}/test`, 'POST', { model: model || null, api_key: apiKey || null, api_base: apiBase || null });
 }
 
 export function pingLlmProvider(id) {
@@ -1094,8 +1095,16 @@ export function pingLlmProvider(id) {
 
 // Live model list (Ollama only); empty array for other providers.
 export async function fetchLlmModels(id) {
-  try { return (await apiFetch(`/llm-providers/${id}/models`)).models || []; }
-  catch (_) { return []; }
+  return (await fetchLlmModelList(id)).models;
+}
+
+// Model list plus whether the provider answered at all, so "Ollama isn't
+// running" can be told apart from "nothing pulled yet".
+export async function fetchLlmModelList(id) {
+  try {
+    const r = await apiFetch(`/llm-providers/${id}/models`);
+    return { models: r.models || [], reachable: r.reachable !== false, error: r.error || null };
+  } catch (e) { return { models: [], reachable: false, error: e.message }; }
 }
 
 // Kick off an Ollama model pull; progress is polled via pollOllamaPull().

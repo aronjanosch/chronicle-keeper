@@ -741,9 +741,11 @@ export async function deleteAtlasMap(mapId) {
 }
 
 // ── Sessions ──────────────────────────────────────────────────────
-// Resolves true once the session screen is showing, false if loading failed
-// (the error is already reported).
-export async function loadSession(id) {
+// Resolves true once the session is loaded (and showing, unless
+// `navigate: false`), false if loading failed (the error is already reported).
+// `navigate: false` refreshes the store without leaving the current screen
+// (a background job finishing must not pull the user away).
+export async function loadSession(id, { navigate: go = true } = {}) {
   setState({ loading: true, error: null });
   try {
     const session = await apiFetch(`/session/${id}`);
@@ -767,7 +769,7 @@ export async function loadSession(id) {
     }
     setState({ session, campaign, transcripts: transcripts || [], summaries: summaries || [], summaryPreview, loading: false });
     if (loadErr) setOp(`Couldn't load this session's artifacts: ${loadErr.message}`, 'err');
-    navigate('session', { id });
+    if (go) navigate('session', { id });
     return true;
   } catch (e) {
     setState({ error: e.message, loading: false });
@@ -957,31 +959,41 @@ export async function restorePromptDefaults() {
   return list;
 }
 
+// Live summarize runs keyed by session id, so one session's stream never shows
+// on (or blocks) another session's Summarize screen.
+function setSummaryStream(sid, stream) {
+  const next = { ...store.summaryStreams };
+  if (stream) next[sid] = stream; else delete next[sid];
+  setState({ summaryStreams: next });
+}
+
 export async function runSummarize({ transcriptId, provider, model, title, context, systemPrompt }) {
   const sid = store.session?.session_id;
   if (!sid) return;
   setOp(`Summarizing with ${provider}…`);
-  setState({ summaryStreaming: { stage: 'reading', text: '' } });
+  setSummaryStream(sid, { stage: 'reading', text: '' });
   try {
     let acc = '';
     let failure = null;
+    let finished = false;
     await apiStream('/summarize/stream', {
       session_id: sid, transcript_id: transcriptId || null, provider, model: model || null,
       base_url: null, title: title || null, context: context || null, system_prompt: systemPrompt || null,
     }, (ev) => {
       switch (ev.stage) {
         case 'reading':
-          setState({ summaryStreaming: { stage: 'reading', text: acc } });
+          setSummaryStream(sid, { stage: 'reading', text: acc });
           break;
         case 'writing':
           acc += ev.token || '';
-          setState({ summaryStreaming: { stage: 'writing', text: acc } });
+          setSummaryStream(sid, { stage: 'writing', text: acc });
           break;
         case 'metadata':
-          setState({ summaryStreaming: { stage: 'metadata', text: acc } });
+          setSummaryStream(sid, { stage: 'metadata', text: acc });
           break;
         case 'done':
-          setState({ summaryStreaming: null });
+          finished = true;
+          setSummaryStream(sid, null);
           break;
         case 'error':
           failure = ev.message || 'Summarization failed.';
@@ -989,7 +1001,14 @@ export async function runSummarize({ transcriptId, provider, model, title, conte
       }
     });
     if (failure) throw new Error(failure);
-    await loadSession(sid);
+    // The stream closed without a verdict (server restart, dropped connection).
+    if (!finished) throw new Error('Summarization stopped unexpectedly. Try again.');
+    // Only follow the run to the session screen if the user is still on it;
+    // otherwise refresh quietly and leave them where they are.
+    const r = store.route;
+    const watching = (r.name === 'summarize' || r.name === 'session') && r.params?.id === sid;
+    if (watching) await loadSession(sid);
+    else if (store.session?.session_id === sid) await loadSession(sid, { navigate: false });
     await refreshCampaignSessions();
     // Auto-extract may have created stub pages; refresh so a later codex visit
     // shows them without a manual reload.
@@ -997,8 +1016,9 @@ export async function runSummarize({ transcriptId, provider, model, title, conte
     bump('vault'); // an open extracted page should refresh its body
     setOp('Summary complete', 'done');
   } catch (e) {
-    setState({ summaryStreaming: null });
     setOp(e.message, 'err');
+  } finally {
+    setSummaryStream(sid, null);
   }
 }
 

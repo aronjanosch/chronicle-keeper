@@ -27,7 +27,7 @@ export const store = {
   transcripts: [],
   summaries: [],
   summaryPreview: null,   // { id, text } latest summary content for session screen
-  summaryStreaming: null, // { stage:'reading'|'writing'|'metadata', text } live summarize run (null = idle)
+  summaryStreams: {}, // session_id → { stage:'reading'|'writing'|'metadata', text } for live summarize runs
   providers: null,        // transcription engines
   llmProviders: null,     // LLM provider registry
   providerStatus: null,   // { ok, reason } for the active summary provider (null = unknown)

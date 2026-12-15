@@ -108,7 +108,7 @@ function GettingStarted({ campaign, vaultPages }) {
         <div style=${head}>Starting fresh</div>
         <div style=${sub}>After you play, add the session's recording (a Craig Bot zip or any audio file). Chronicle Keeper transcribes it on this device, summarizes it, and helps grow the Codex from it.</div>
         <div style=${{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <${Btn} kind="primary" size="sm" icon="mic" onClick=${() => navigate('newSession', { id: cid, intent: 'record' })}>Add a past session</${Btn}>
+          <${Btn} kind="primary" size="sm" icon="mic" onClick=${() => navigate('newSession', { id: cid, intent: 'record' })}>Add a played session</${Btn}>
           <${Btn} kind="ghost" size="sm" icon="edit" onClick=${() => navigate('newSession', { id: cid, intent: 'prepare' })}>Prepare a session</${Btn}>
         </div>
       </div>
@@ -240,7 +240,7 @@ export function CampaignScreen({ store }) {
   return html`<${Shell}
     sidebar=${html`<${Sidebar} variant="campaign" active="overview" campaign=${c} />`}
     topbar=${html`<${Topbar} title=${c.name} sub="Overview"
-      primary=${html`<${Btn} kind="primary" icon="mic" onClick=${() => navigate('newSession', { id: c.campaign_id, intent: 'record' })}>Add a past session</${Btn}>`}
+      primary=${html`<${Btn} kind="primary" icon="mic" onClick=${() => navigate('newSession', { id: c.campaign_id, intent: 'record' })}>Add a session</${Btn}>`}
       overflow=${[
           { label: 'Edit world', icon: 'edit', onClick: () => openModal('campaign', { edit: c }) },
           { label: 'Apply a genre pack…', icon: 'book', hidden: !c.vault_path, onClick: () => openModal('genrePack') },

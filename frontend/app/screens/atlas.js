@@ -1170,7 +1170,7 @@ function AtlasStage({ campaign, maps, initialMapId, initialPinId }) {
       ${!img && !artErr && html`<div style=${{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}><${Spinner} size=${22} /></div>`}
       ${!img && artErr && html`<div style=${{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 12 }}>
         <${Empty} icon="map" title="Map art missing">
-          ${artErr} It may have been moved or deleted from the world's <code>Atlas/</code> folder.
+          ${/[.!?]$/.test(artErr.trim()) ? artErr.trim() : `${artErr.trim()}.`} It may have been moved or deleted from the world's <code>Atlas/</code> folder.
         </${Empty}>
         <${Btn} kind="primary" icon="upload" onClick=${() => setSettings(true)}>Replace art</${Btn}>
       </div>`}
@@ -1442,7 +1442,7 @@ export function AtlasScreen({ store: s }) {
         : html`
           <${Empty} icon="map" title="No maps yet">
             Bring your own map art — an Inkarnate or Azgaar export, a scan, any image —
-            and pin the world onto it. Every pin is a codex page; places can carry
+            and pin the world onto it. Every pin is a Codex page; places can carry
             maps of their own.
           </${Empty}>
           <${Btn} kind="primary" icon="upload" onClick=${() => setCreating(true)}>Import map art</${Btn}>

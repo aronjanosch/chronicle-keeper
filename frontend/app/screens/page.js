@@ -901,7 +901,7 @@ export function PageScreen() {
       { icon: 'sparkle', label: 'Promote to kind…', onClick: () => act.promotePage(pageLeaf) },
       { icon: 'eye', label: pageGm ? 'Show to players (remove GM-only)' : 'Mark page GM-only', onClick: () => railEdit((t) => setGmPage(t, !pageGm)) },
       { icon: 'link', label: 'Link to prep…', onClick: () => openModal('linkPrep', { path }) },
-      { icon: 'time', label: 'History', onClick: openHistory },
+      { icon: 'time', label: 'History', onClick: () => openHistory() },
       { icon: 'trash', label: 'Move to trash', danger: true, onClick: () => act.deletePage(pageLeaf) },
     ] : undefined} />`;
 

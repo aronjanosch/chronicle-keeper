@@ -607,6 +607,9 @@ function keeperPromptSource(onAskKeeper) {
 let ed = null;                 // { cm, view, opts, pending, saveTimer, flush, cmdRuns, extensions }
 const stateCache = new Map();  // opts.cacheKey → EditorState
 const CACHE_CAP = 16;
+// opts.cacheKey → doc text whose save failed. Unlike stateCache this is never
+// dropped for differing from disk: it is restored on the next mount.
+const unsaved = new Map();
 
 function cacheSet(key, state) {
   stateCache.delete(key);
@@ -647,10 +650,25 @@ function createSingleton(cm) {
     if (s.saveTimer) { clearTimeout(s.saveTimer); s.saveTimer = null; }
     const { pending, opts } = s;
     if (!pending.dirty) return Promise.resolve(true);
+    const doc = pending.doc;
     if (opts.onState) opts.onState('saving');
-    return Promise.resolve(opts.onSave(pending.doc))
-      .then(() => { pending.dirty = false; if (opts.onState) opts.onState('saved'); return true; })
-      .catch(() => { if (opts.onState) opts.onState('dirty'); return false; });
+    return Promise.resolve()
+      .then(() => opts.onSave(doc))
+      .then(() => {
+        if (opts.cacheKey && unsaved.get(opts.cacheKey) === doc) unsaved.delete(opts.cacheKey);
+        // Keystrokes that landed while the save was in flight stay dirty.
+        if (pending.doc !== doc) return true;
+        pending.dirty = false;
+        if (opts.onState) opts.onState('saved');
+        return true;
+      })
+      .catch((e) => {
+        if (opts.cacheKey) unsaved.set(opts.cacheKey, pending.doc);
+        if (opts.onState) opts.onState('dirty');
+        if (opts.onSaveError) opts.onSaveError(e);
+        else setOp(`Couldn't save ${opts.label || 'page'}: ${e?.message || e}`, 'err');
+        return false;
+      });
   };
   const onDoc = EditorView.updateListener.of((u) => {
     if (!u.docChanged) return;
@@ -739,12 +757,21 @@ export async function mountEditor(host, opts) {
   if (!ed) ed = createSingleton(cm);
   ed.flush();
   ed.opts = opts;
-  ed.pending = { dirty: false, doc: opts.doc };
+  // Edits whose save failed earlier come back (dirty) instead of the disk copy.
+  const stash = opts.cacheKey ? unsaved.get(opts.cacheKey) : undefined;
+  const restored = stash != null && stash !== opts.doc;
+  if (stash != null && !restored) unsaved.delete(opts.cacheKey);
+  const doc = restored ? stash : opts.doc;
+  ed.pending = { dirty: restored, doc };
   host.appendChild(ed.view.dom);
   const cached = opts.cacheKey ? stateCache.get(opts.cacheKey) : null;
-  ed.view.setState(cached && cached.doc.toString() === opts.doc
+  ed.view.setState(cached && cached.doc.toString() === doc
     ? cached
-    : cm.EditorState.create({ doc: opts.doc, extensions: ed.extensions }));
+    : cm.EditorState.create({ doc, extensions: ed.extensions }));
+  if (restored) {
+    if (opts.onState) opts.onState('dirty');
+    if (opts.onRestoredUnsaved) opts.onRestoredUnsaved();
+  }
   ed.view.focus();
   const bubble = bubbleToolbar(cm, ed.view, opts);
 
@@ -771,4 +798,57 @@ export async function mountEditor(host, opts) {
       if (ed.view.dom.parentNode === host) host.removeChild(ed.view.dom);
     },
   };
+}
+
+// The singleton view, if it is currently mounted for `cacheKey`.
+function mountedFor(cacheKey) {
+  return ed && ed.opts.cacheKey === cacheKey && ed.view.dom.isConnected ? ed : null;
+}
+
+// Save any pending keystrokes now. Resolves false if the save failed.
+export function flushEditor() {
+  return ed ? ed.flush() : Promise.resolve(true);
+}
+
+// Apply an edit that originates outside the editor (rail cards, menus) to the
+// live document, so it joins undo history and the editor never holds a stale
+// copy that its next autosave would write back. `transform` gets the current
+// doc text and returns the new one. Returns null when no editor is mounted for
+// `cacheKey` (the caller saves directly), else the save promise.
+export function applyEditorEdit(cacheKey, transform) {
+  const e = mountedFor(cacheKey);
+  if (!e) return null;
+  const cur = e.view.state.doc.toString();
+  const next = transform(cur);
+  if (next === cur) return e.flush();
+  // Replace only the differing middle so the cursor and folds stay put.
+  let a = 0;
+  const max = Math.min(cur.length, next.length);
+  while (a < max && cur.charCodeAt(a) === next.charCodeAt(a)) a++;
+  let b = 0;
+  while (b < max - a && cur.charCodeAt(cur.length - 1 - b) === next.charCodeAt(next.length - 1 - b)) b++;
+  e.view.dispatch({
+    changes: { from: a, to: cur.length - b, insert: next.slice(a, next.length - b) },
+    userEvent: 'input.external',
+  });
+  return e.flush();
+}
+
+// Replace the editor's document with `content` (already on disk) and drop any
+// pending or stashed unsaved edits for `cacheKey`. Returns whether a mounted
+// editor was reset.
+export function resetEditorDoc(cacheKey, content) {
+  unsaved.delete(cacheKey);
+  stateCache.delete(cacheKey);
+  const e = mountedFor(cacheKey);
+  if (!e) return false;
+  if (e.saveTimer) { clearTimeout(e.saveTimer); e.saveTimer = null; }
+  const cur = e.view.state.doc.toString();
+  if (cur !== content) {
+    e.view.dispatch({ changes: { from: 0, to: cur.length, insert: content }, userEvent: 'input.external' });
+    if (e.saveTimer) { clearTimeout(e.saveTimer); e.saveTimer = null; }
+  }
+  e.pending = { dirty: false, doc: content };
+  if (e.opts.onState) e.opts.onState('saved');
+  return true;
 }

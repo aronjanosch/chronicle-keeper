@@ -444,9 +444,42 @@ pub fn write_page(vault: &Path, rel: &str, content: &str) -> AppResult<Page> {
         std::fs::create_dir_all(parent)
             .map_err(|e| AppError::Internal(anyhow::anyhow!("create dir: {e}")))?;
     }
-    std::fs::write(&abs, content)
+    write_atomic(&abs, content.as_bytes())
         .map_err(|e| AppError::Internal(anyhow::anyhow!("write page: {e}")))?;
     Ok(page_from(vault, &abs, content.to_string()))
+}
+
+/// Conflict guard for page writes: `Err(Conflict)` when the file on disk no
+/// longer holds `base` (the content the caller last saw). A missing file
+/// counts as unchanged, so a deleted page can still be re-saved.
+pub fn ensure_unchanged(vault: &Path, rel: &str, base: &str) -> AppResult<()> {
+    let abs = resolve(vault, rel)?;
+    match std::fs::read_to_string(&abs) {
+        Ok(on_disk) if on_disk != base => {
+            Err(AppError::Conflict(format!("Changed on disk: {rel}")))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Write via a temp file in the same directory, then rename over the target,
+/// so a crash or full disk never leaves a half-written page behind.
+fn write_atomic(abs: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = abs.parent().unwrap_or_else(|| Path::new("."));
+    let name = abs.file_name().and_then(|n| n.to_str()).unwrap_or("page");
+    // Dot-prefixed and not `.md`, so the indexer and page tree skip it.
+    let tmp = dir.join(format!(".{name}.{}.ck-tmp", std::process::id()));
+    let result = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, abs)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 pub fn create_page(vault: &Path, title: &str, kind: &str, folder: Option<&str>) -> AppResult<Page> {
@@ -1523,6 +1556,31 @@ mod tests {
             resolve(v, "Characters/Aragorn.md").unwrap(),
             v.join("Characters/Aragorn.md")
         );
+    }
+
+    #[test]
+    fn write_page_is_atomic_and_guarded() {
+        let dir = std::env::temp_dir().join(format!("ck-vault-write-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        write_page(&dir, "Lore/Moon.md", "v1").unwrap();
+        write_page(&dir, "Lore/Moon.md", "v2").unwrap();
+        assert_eq!(read_page(&dir, "Lore/Moon.md").unwrap().content, "v2");
+        // No temp files left behind next to the page.
+        let names: Vec<_> = std::fs::read_dir(dir.join("Lore"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, vec!["Moon.md".to_string()]);
+
+        assert!(ensure_unchanged(&dir, "Lore/Moon.md", "v2").is_ok());
+        assert!(matches!(
+            ensure_unchanged(&dir, "Lore/Moon.md", "v1"),
+            Err(AppError::Conflict(_))
+        ));
+        // A page that no longer exists can be saved again.
+        assert!(ensure_unchanged(&dir, "Lore/Gone.md", "anything").is_ok());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

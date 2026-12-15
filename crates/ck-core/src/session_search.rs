@@ -65,11 +65,11 @@ pub fn search_summaries(world_root: &Path, query: &str) -> Vec<SessionHit> {
             let Ok(text) = std::fs::read_to_string(session_files::summary_md_path(&dir)) else {
                 continue;
             };
-            let lower = text.to_lowercase();
+            let folded = Folded::new(&text);
             let hit = if pass == 0 {
-                lower.find(&query)
+                folded.find(&query)
             } else {
-                toks.iter().find_map(|t| lower.find(t))
+                toks.iter().find_map(|t| folded.find(t))
             };
             if let Some(at) = hit {
                 out.push(SessionHit {
@@ -107,11 +107,11 @@ pub fn search_transcripts(world_root: &Path, query: &str) -> Vec<SessionHit> {
                 continue;
             };
             for (i, t) in transcript_turns(&raw).iter().enumerate() {
-                let lower = t.to_lowercase();
+                let folded = Folded::new(t);
                 let hit = if pass == 0 {
-                    lower.find(&query)
+                    folded.find(&query)
                 } else {
-                    toks.iter().find_map(|tok| lower.find(tok))
+                    toks.iter().find_map(|tok| folded.find(tok))
                 };
                 if let Some(at) = hit {
                     out.push(SessionHit {
@@ -133,10 +133,39 @@ pub fn search_transcripts(world_root: &Path, query: &str) -> Vec<SessionHit> {
     out
 }
 
+/// Lowercased copy of a text that maps match offsets back to the original.
+/// `to_lowercase` can change byte lengths (`İ` → `i̇`, Kelvin sign → `k`), so an
+/// offset into the lowered string is not a valid offset into the original.
+struct Folded {
+    lower: String,
+    /// Original byte offset of the char each lowered byte came from.
+    origin: Vec<usize>,
+}
+
+impl Folded {
+    fn new(text: &str) -> Self {
+        let mut lower = String::with_capacity(text.len());
+        let mut origin = Vec::with_capacity(text.len());
+        for (i, c) in text.char_indices() {
+            for lc in c.to_lowercase() {
+                lower.push(lc);
+                origin.resize(lower.len(), i);
+            }
+        }
+        Folded { lower, origin }
+    }
+
+    /// Byte offset (a char boundary) in the original text of the first match.
+    fn find(&self, needle_lower: &str) -> Option<usize> {
+        self.lower.find(needle_lower).map(|at| self.origin[at])
+    }
+}
+
 fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 /// Excerpt centered on a byte offset, HTML-escaped, leading/trailing ellipses,
@@ -253,6 +282,24 @@ mod tests {
         assert!(t[0].turn.is_some());
 
         assert!(search_summaries(&world, "dragon").is_empty());
+        std::fs::remove_dir_all(&world).ok();
+    }
+
+    #[test]
+    fn length_changing_lowercase_does_not_panic() {
+        let world = tmp_world("unicode");
+        // `İ` lowercases to `i̇` (3 bytes vs 2): offsets into the lowered text
+        // land one byte late in the original, inside `Ä`.
+        let text = "İ Ärger mit dem Baron.";
+        write_session(&world, 1, "Unicode", text, &format!("[GM]\n{text}\n"));
+
+        let s = search_summaries(&world, "ärger");
+        assert_eq!(s.len(), 1);
+        assert!(s[0].snippet.contains("<b>Ärger</b>"), "{}", s[0].snippet);
+
+        let t = search_transcripts(&world, "baron");
+        assert_eq!(t.len(), 1);
+        assert!(t[0].snippet.contains("<b>Baron.</b>"), "{}", t[0].snippet);
         std::fs::remove_dir_all(&world).ok();
     }
 }

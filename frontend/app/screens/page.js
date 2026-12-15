@@ -5,12 +5,12 @@
 // markdown highlight, [[ / #tag autocomplete, ⌘F search, and format shortcuts.
 // Auto-saves to the vault (800ms). See cm.js.
 import { html, useState, useEffect, useRef, useMemo, useCallback } from '../../vendor/htm-preact-standalone.mjs';
-import { navigate, useStore, openModal, setState, store as globalStore, splitPageRef, fmtDateTime } from '../core.js';
+import { navigate, useStore, openModal, setState, setOp, store as globalStore, splitPageRef, fmtDateTime } from '../core.js';
 import { Shell, Topbar, useSidebarWidth, ResizeHandle } from '../shell.js';
 import { openLightbox, isImagePath } from '../lightbox.js';
 import { Empty, Icon, PageBody, WikilinkHoverCard, splitDoc, joinDoc, parseProps, openContextMenu, useAsset, bannerAsset } from '../ui.js';
 import { readVaultPage, saveVaultPage, openCampaign, loadVaultTree, loadKindSchemas, loadAtlasMaps, createVaultPage, watchVault, uploadVaultAsset, loadSnippets, loadRelations, loadSkills, copyText, togglePin, loadPrefs } from '../actions.js';
-import { mountEditor, gotoHeading } from '../cm.js';
+import { mountEditor, gotoHeading, flushEditor, applyEditorEdit, resetEditorDoc } from '../cm.js';
 import { setEditorActive } from '../commands.js';
 import { TabStrip, openPageEvt } from '../tabs.js';
 import { FileTree, buildTree, makeVaultActions, iconForKind, KINDS, dirOf } from './codex.js';
@@ -129,7 +129,7 @@ function RailCard({ icon, title, right, children }) {
 // Infobox: the page kind's frontmatter fields (design page.jsx right rail).
 // Each field's ⋯ menu marks it GM-only (`gm_fields:` frontmatter): tinted,
 // badged, and left out of exports that skip GM content.
-function InfoboxCard({ fm, kind, schemas, pages, page, campaignId, onSave }) {
+function InfoboxCard({ fm, kind, schemas, pages, campaignId, onEdit }) {
   const fields = schemaFor(schemas, kind);
   const gmKeys = gmFieldList(fm);
   const rows = infoboxRows(parseProps(fm), fields).filter((r) => r.values.length);
@@ -137,7 +137,7 @@ function InfoboxCard({ fm, kind, schemas, pages, page, campaignId, onSave }) {
   const pageGm = isGmPage(fm);
   const menu = (key, isGm) => (e) => openContextMenu(e, [
     { label: isGm ? 'Show to players (remove GM-only)' : 'Mark GM-only', icon: 'eye',
-      onClick: () => onSave(setGmField(page.content, key, !isGm)).catch(() => {}) },
+      onClick: () => onEdit((c) => setGmField(c, key, !isGm)) },
   ]);
   return html`<${RailCard} icon="book" title="Infobox" right=${pageGm ? html`<span class="ck-gm-badge" title="This page is GM-only — exports can leave it out">■ GM</span>` : 'frontmatter'}>
     ${kind && html`<div class="ck-infobox-row"><span class="ck-infobox-key">kind</span>
@@ -182,7 +182,7 @@ function setFmStatus(content, status) {
 
 // Thread status selector — rendered only for `kind: thread` pages. Saves through
 // the ordinary page-save path, so history and the index refresh as usual.
-function ThreadStatusCard({ page, onSave }) {
+function ThreadStatusCard({ page, onEdit }) {
   const cur = (parseProps(splitDoc(page.content).fm).find((p) => p.key === 'status') || {}).values?.[0];
   const status = THREAD_STATUSES.includes(cur) ? cur : 'open';
   const options = [
@@ -195,7 +195,7 @@ function ThreadStatusCard({ page, onSave }) {
       ${options.map((o) => {
         const on = o.key === status;
         return html`<button key=${o.key} type="button" aria-pressed=${on}
-          onClick=${() => { if (!on) onSave(setFmStatus(page.content, o.key)).catch(() => {}); }}
+          onClick=${() => { if (!on) onEdit((c) => setFmStatus(c, o.key)); }}
           style=${{ flex: 1, padding: '6px 8px', borderRadius: 5, cursor: on ? 'default' : 'pointer',
             border: `1px solid ${on ? o.tone : 'var(--rule)'}`, background: on ? 'var(--paper-deep)' : 'transparent',
             color: on ? o.tone : 'var(--ink-muted)', fontFamily: 'inherit', fontSize: 12, fontWeight: on ? 600 : 400 }}>
@@ -208,7 +208,7 @@ function ThreadStatusCard({ page, onSave }) {
 }
 
 // The AI's memory: the one-liner fed to summaries. Click to edit, blur saves.
-function SummaryCard({ page, onSave }) {
+function SummaryCard({ page, onEdit }) {
   const [editing, setEditing] = useState(false);
   const taRef = useRef(null);
 
@@ -226,7 +226,7 @@ function SummaryCard({ page, onSave }) {
     const v = taRef.current ? taRef.current.value : '';
     setEditing(false);
     if (v.trim() === (page.summary || '').trim()) return;
-    onSave(setFmSummary(page.content, v)).catch(() => {});
+    onEdit((c) => setFmSummary(c, v));
   }
 
   return html`<${RailCard} icon="feather" title="In the AI's memory">
@@ -480,7 +480,7 @@ function autoGrow(ta) {
 // CodeMirror 6 source editor — edits the whole .md (frontmatter + body) as literal
 // text. The view itself is an app-wide singleton (cm.js); this component just
 // re-parents it and swaps in this tab's cached EditorState (keyed by uiKey).
-function CmEditor({ content, uiKey, pages, snippets, skills, onSave, onCreate, onState, onExtract, onQuote, onAskKeeper }) {
+function CmEditor({ content, uiKey, label, pages, snippets, skills, onSave, onSaveError, onRestoredUnsaved, onCreate, onState, onExtract, onQuote, onAskKeeper }) {
   const hostRef = useRef(null);
   const pagesRef = useRef(pages); pagesRef.current = pages;
   const snippetsRef = useRef(snippets); snippetsRef.current = snippets;
@@ -490,12 +490,15 @@ function CmEditor({ content, uiKey, pages, snippets, skills, onSave, onCreate, o
     mountEditor(hostRef.current, {
       doc: content,
       cacheKey: uiKey,
+      label,
       getPages: () => pagesRef.current,
       getSnippets: () => snippetsRef.current,
       getSkills: () => skillsRef.current,
       onCreatePage: (name, kind) => onCreate(name, kind),
       onUploadAsset: uploadVaultAsset,
       onSave,
+      onSaveError,
+      onRestoredUnsaved,
       onState,
       onExtract,
       onQuote,
@@ -652,7 +655,7 @@ function ReadView({ page, path, pages, campaignId, onBroken, scrollRef }) {
 
 // The page rail — Info / Links / Chat. Lifted out of ReadView so it persists
 // across read↔edit (people want the Keeper chat + backlinks while writing too).
-function PageRail({ page, path, pages, links, relations, schemas, atlasMaps, campaignId, onSave, railTab, setRailTab, railW, onRailResize, onGotoHeading }) {
+function PageRail({ page, path, pages, links, relations, schemas, atlasMaps, campaignId, onEdit, railTab, setRailTab, railW, onRailResize, onGotoHeading }) {
   const { fm, body } = splitDoc(page.content);
   const prose = body.replace(/^\s*#\s+.*\n+/, '');
   const outline = useMemo(() => parseOutline(prose), [prose]);
@@ -679,9 +682,9 @@ function PageRail({ page, path, pages, links, relations, schemas, atlasMaps, cam
     </div>
     ${railTab === 'info'
       ? html`<div style=${{ flex: 1, overflow: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <${InfoboxCard} fm=${fm} kind=${page.kind} schemas=${schemas} pages=${pages} page=${page} campaignId=${campaignId} onSave=${onSave} />
-          ${showThreadStatus && html`<${ThreadStatusCard} page=${page} onSave=${onSave} />`}
-          <${SummaryCard} page=${page} onSave=${onSave} />
+          <${InfoboxCard} fm=${fm} kind=${page.kind} schemas=${schemas} pages=${pages} campaignId=${campaignId} onEdit=${onEdit} />
+          ${showThreadStatus && html`<${ThreadStatusCard} page=${page} onEdit=${onEdit} />`}
+          <${SummaryCard} page=${page} onEdit=${onEdit} />
           <${TagsCard} tags=${meta?.tags} />
           <${ContainsCard} path=${path} pages=${pages} relations=${relations} />
           <${OnMapCard} path=${path} maps=${atlasMaps} campaignId=${campaignId} />
@@ -781,6 +784,11 @@ export function PageScreen() {
 
   const pageRef = useRef(null); pageRef.current = page;
   const saveRef = useRef(saveState); saveRef.current = saveState;
+  // Async saves outlive navigation: they only touch state while this key is current.
+  const keyRef = useRef(uiKey); keyRef.current = uiKey;
+  // Content last seen on disk for this page — the conflict-check base for saves.
+  const diskRef = useRef({ key: null, content: null });
+  const noteDisk = (key, content) => { diskRef.current = { key, content }; };
 
   useEffect(() => {
     if (!c) return;
@@ -797,7 +805,7 @@ export function PageScreen() {
     let cancelled = false;
     setPage(null); setMissing(false); setMode(tabUiGet(uiKey).mode || 'read');
     readVaultPage(path)
-      .then((p) => { if (!cancelled) { setPage(p); setSaveState('saved'); } })
+      .then((p) => { if (!cancelled) { noteDisk(uiKey, p.content); setPage(p); setSaveState('saved'); } })
       .catch(() => { if (!cancelled) setMissing(true); });
     return () => { cancelled = true; };
   }, [path, c?.campaign_id]);
@@ -810,6 +818,9 @@ export function PageScreen() {
       const p = await readVaultPage(path);
       const cur = pageRef.current;
       if (cur && cur.content === p.content) return;
+      // Re-check: an editor save may have started while the read was in flight.
+      if (saveRef.current !== 'saved') return;
+      noteDisk(uiKey, p.content);
       setPage(p);
       setMissing(false);
       setRev((r) => r + 1);
@@ -888,13 +899,98 @@ export function PageScreen() {
       { icon: 'edit', label: 'Rename', onClick: () => act.renamePage(pageLeaf) },
       { icon: 'folder', label: 'Move…', onClick: () => act.movePage(pageLeaf) },
       { icon: 'sparkle', label: 'Promote to kind…', onClick: () => act.promotePage(pageLeaf) },
-      { icon: 'eye', label: pageGm ? 'Show to players (remove GM-only)' : 'Mark page GM-only', onClick: () => doSave(setGmPage(page.content, !pageGm)).catch(() => {}) },
+      { icon: 'eye', label: pageGm ? 'Show to players (remove GM-only)' : 'Mark page GM-only', onClick: () => railEdit((t) => setGmPage(t, !pageGm)) },
       { icon: 'link', label: 'Link to prep…', onClick: () => openModal('linkPrep', { path }) },
-      { icon: 'time', label: 'History', onClick: () => openModal('pageHistory', { path, onRestored: () => readVaultPage(path).then(setPage).catch(() => {}) }) },
+      { icon: 'time', label: 'History', onClick: () => openHistory() },
       { icon: 'trash', label: 'Move to trash', danger: true, onClick: () => act.deletePage(pageLeaf) },
     ] : undefined} />`;
 
-  const doSave = async (content) => { const updated = await saveVaultPage(path, content); setPage(updated); return updated; };
+  // Every page write goes through here. The editor captures this at mount, so
+  // `path`/`uiKey` are the page it was mounted for, not necessarily the current one.
+  const doSave = async (content, { force = false } = {}) => {
+    const key = uiKey;
+    const disk = diskRef.current;
+    const base = !force && disk.key === key ? disk.content : undefined;
+    const updated = await saveVaultPage(path, content, base);
+    if (keyRef.current === key) {
+      noteDisk(key, updated.content);
+      setPage(updated);
+    }
+    return updated;
+  };
+
+  // Rail cards and menu items edit the page as a text transform. In edit mode
+  // the change goes through the live editor (pending keystrokes included), so
+  // the editor never keeps a stale doc that its next autosave writes back.
+  const railEdit = (transform) => {
+    const viaEditor = mode === 'edit' ? applyEditorEdit(uiKey, transform) : null;
+    if (viaEditor) return viaEditor; // the editor reports its own save errors
+    const cur = pageRef.current;
+    if (!cur) return Promise.resolve(false);
+    const next = transform(cur.content);
+    if (next === cur.content) return Promise.resolve(true);
+    return doSave(next).then(() => true, (e) => {
+      if (e?.status === 409) {
+        setOp(`${cur.title || path} changed on disk — reloaded it. Apply your change again.`, 'err');
+        readVaultPage(path).then((p) => { if (keyRef.current === uiKey) { noteDisk(uiKey, p.content); setPage(p); } }).catch(() => {});
+      } else {
+        setOp(`Couldn't save ${cur.title || path}: ${e?.message || e}`, 'err');
+      }
+      return false;
+    });
+  };
+
+  // Autosave rejected. A 409 means the file changed under the editor: ask
+  // whether to take the disk version or overwrite it with the editor's.
+  const onEditorSaveError = async (e) => {
+    const key = uiKey;
+    const name = pageRef.current?.title || path;
+    if (e?.status !== 409 || keyRef.current !== key) {
+      const why = e?.status === 409 ? 'it changed on disk' : (e?.message || e);
+      setOp(`Couldn't save ${name}: ${why}. Your edits are kept — reopen the page to retry.`, 'err');
+      return;
+    }
+    let fresh;
+    try { fresh = await readVaultPage(path); } catch (err) {
+      setOp(`Couldn't save ${name}: ${err?.message || err}`, 'err');
+      return;
+    }
+    if (keyRef.current !== key) return;
+    openModal('confirm', {
+      title: 'Changed on disk',
+      message: `"${name}" was changed outside this editor since you opened it. Reload takes the version on disk and drops your unsaved edits; Overwrite replaces it with yours.`,
+      confirmLabel: 'Overwrite',
+      cancelLabel: 'Reload',
+      onConfirm: async () => {
+        noteDisk(key, fresh.content);
+        if (!(await flushEditor())) throw new Error('Save failed — see the message above.');
+      },
+      onCancel: () => {
+        if (keyRef.current !== key) return;
+        noteDisk(key, fresh.content);
+        resetEditorDoc(key, fresh.content);
+        setPage(fresh);
+        setSaveState('saved');
+      },
+    });
+  };
+
+  // History restore writes the file directly: save pending keystrokes first,
+  // then load the restored text into the page and the editor.
+  const openHistory = async () => {
+    if (!(await flushEditor())) return;
+    const key = uiKey;
+    openModal('pageHistory', {
+      path,
+      onRestored: () => readVaultPage(path).then((p) => {
+        if (keyRef.current !== key) return;
+        noteDisk(key, p.content);
+        resetEditorDoc(key, p.content);
+        setPage(p);
+        setSaveState('saved');
+      }).catch((e) => setOp(`Couldn't reload ${path}: ${e?.message || e}`, 'err')),
+    });
+  };
 
   // 14B: selection → its own page next to this one; resolves on create so the
   // editor can drop a [[link]] in place (never resolves on cancel).
@@ -955,14 +1051,16 @@ export function PageScreen() {
                 <div style=${{ maxWidth: 720, margin: '0 auto', padding: '0 52px' }}>
                   <${Provenance} path=${path} />
                   <${CmEditor} key=${'cm:' + rev + ':' + path} content=${page.content} uiKey=${uiKey} pages=${pages} snippets=${store.snippets} skills=${editorSkills}
-                    onSave=${doSave} onCreate=${(name, kind) => createVaultPage(name, kind || 'lore', '')} onState=${setSaveState}
+                    label=${page.title || path} onSave=${doSave} onSaveError=${onEditorSaveError}
+                    onRestoredUnsaved=${() => setOp(`Restored unsaved edits to ${page.title || path}. They save with your next change or ⌘S.`, 'err')}
+                    onCreate=${(name, kind) => createVaultPage(name, kind || 'lore', '')} onState=${setSaveState}
                     onExtract=${extractToPage} onQuote=${quoteToKeeper} onAskKeeper=${askKeeper} />
                 </div>
               </${EditScroll}>`}
       </div>
       ${page && !railHidden && html`<${PageRail} page=${page} path=${path} pages=${pages}
         links=${(store.vaultLinks || {}).links} relations=${store.vaultRelations} schemas=${store.kindSchemas}
-        atlasMaps=${store.atlasMaps} campaignId=${c.campaign_id} onSave=${doSave}
+        atlasMaps=${store.atlasMaps} campaignId=${c.campaign_id} onEdit=${railEdit}
         railTab=${railTab} setRailTab=${setRailTab} railW=${railW} onRailResize=${onRailResize} onGotoHeading=${onGotoHeading} />`}
     </div>
   </${Shell}>`;

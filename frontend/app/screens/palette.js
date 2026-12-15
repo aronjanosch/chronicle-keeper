@@ -2,10 +2,11 @@
 // Pure frontend over shipped endpoints: fuzzy page jump (name + alias),
 // full-text hits, tag jump, recent pages, and a handful of nav/create actions.
 import { html, useState, useEffect, useRef } from '../../vendor/htm-preact-standalone.mjs';
-import { store, navigate, openModal, closeModal, recentPages, fmtDate } from '../core.js';
+import { store, navigate, openModal, closeModal, recentPages, fmtDate, setOp } from '../core.js';
 import { Icon } from '../ui.js';
 import { searchVault, loadVaultTags, createVaultPage, loadSession } from '../actions.js';
 import { runCommand, promptNewPage, promptNewFolder } from '../commands.js';
+import { sanitizeHtml } from '../sanitize.js';
 
 // ⌘<key> / ⌘⇧<key> → command id (14E). Symbol keys match on e.key regardless
 // of shift so non-US layouts that type them shifted still work.
@@ -74,7 +75,7 @@ function Row({ item, active, onHover, onRun }) {
     <span style=${{ flex: 1, minWidth: 0 }}>
       <span style=${{ fontSize: 13, color: 'var(--ink)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', display: 'block' }}>${item.label}</span>
       ${item.sub && html`<span class="ck-ink-faint" style=${{ fontSize: 11, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', display: 'block' }}
-        dangerouslySetInnerHTML=${item.subHtml ? { __html: item.sub } : undefined}>${item.subHtml ? undefined : item.sub}</span>`}
+        dangerouslySetInnerHTML=${item.subHtml ? { __html: sanitizeHtml(item.sub) } : undefined}>${item.subHtml ? undefined : item.sub}</span>`}
     </span>
     ${item.hint && html`<span style=${{ fontSize: 11, color: 'var(--ink-muted)', flex: '0 0 auto', fontVariantNumeric: 'tabular-nums' }}>${item.hint}</span>`}
   </div>`;
@@ -86,6 +87,7 @@ function CommandPalette() {
   const [sel, setSel] = useState(0);
   const inputRef = useRef(null);
   const ftsTimer = useRef(null);
+  const ftsSeq = useRef(0);
   const campaign = store.campaign;
   const cid = campaign?.campaign_id;
   const query = q.trim().toLowerCase();
@@ -95,9 +97,16 @@ function CommandPalette() {
   // Full-text body hits, debounced; layered under instant name matches.
   useEffect(() => {
     if (ftsTimer.current) clearTimeout(ftsTimer.current);
+    const seq = ++ftsSeq.current;
     if (!cid || query.length < 2) { setFts([]); return; }
     ftsTimer.current = setTimeout(() => {
-      searchVault(query).then((h) => setFts(h || [])).catch(() => setFts([]));
+      searchVault(query)
+        .then((h) => { if (seq === ftsSeq.current) setFts(h || []); })
+        .catch((e) => {
+          if (seq !== ftsSeq.current) return;
+          setFts([]);
+          setOp(`Search failed: ${e?.message || e}`, 'err');
+        });
     }, 220);
     return () => { if (ftsTimer.current) clearTimeout(ftsTimer.current); };
   }, [query, cid]);

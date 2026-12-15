@@ -284,7 +284,41 @@ pub fn events_to_msgs(events: &[Value]) -> Vec<Msg> {
                 _ => None,
             }),
     );
-    msgs
+    heal_orphaned_calls(msgs)
+}
+
+/// Give every tool call without a result a synthetic "aborted" one, right
+/// after the results it does have. Providers reject (HTTP 400) a history
+/// with an unanswered tool call, so a chat stopped mid-round before that was
+/// recorded would otherwise fail on every later message.
+fn heal_orphaned_calls(msgs: Vec<Msg>) -> Vec<Msg> {
+    fn flush(out: &mut Vec<Msg>, open: &mut Vec<(String, String)>) {
+        for (call_id, name) in open.drain(..) {
+            out.push(Msg::ToolResult {
+                call_id,
+                name,
+                content: super::ABORTED_RESULT.into(),
+                is_error: true,
+            });
+        }
+    }
+    let mut out = Vec::with_capacity(msgs.len());
+    let mut open: Vec<(String, String)> = Vec::new();
+    for m in msgs {
+        match &m {
+            Msg::ToolResult { call_id, .. } => open.retain(|(id, _)| id != call_id),
+            _ => flush(&mut out, &mut open),
+        }
+        if let Msg::Assistant { tool_calls, .. } = &m {
+            open = tool_calls
+                .iter()
+                .map(|c| (c.id.clone(), c.name.clone()))
+                .collect();
+        }
+        out.push(m);
+    }
+    flush(&mut out, &mut open);
+    out
 }
 
 #[cfg(test)]
@@ -376,6 +410,44 @@ mod tests {
         assert!(matches!(&msgs[0], Msg::User(t) if t.contains("established X")));
         assert!(matches!(&msgs[1], Msg::User(t) if t == "second question"));
         assert!(matches!(&msgs[2], Msg::Assistant { text, .. } if text == "second answer"));
+    }
+
+    #[test]
+    fn orphaned_tool_calls_get_synthetic_results() {
+        let call = |id: &str| ToolCall {
+            id: id.into(),
+            name: "read_page".into(),
+            arguments: json!({}),
+        };
+        // A stop left c2 unanswered; the user then wrote again.
+        let events = vec![
+            user_event("q", &[]),
+            assistant_event("", &[call("c1"), call("c2")]),
+            tool_result_event("c1", "read_page", "hit", false, None),
+            aborted_event(),
+            user_event("again", &[]),
+        ];
+        let msgs = events_to_msgs(&events);
+        assert_eq!(msgs.len(), 5);
+        assert!(
+            matches!(&msgs[2], Msg::ToolResult { call_id, is_error: false, .. } if call_id == "c1")
+        );
+        assert!(matches!(
+            &msgs[3],
+            Msg::ToolResult { call_id, content, is_error: true, .. }
+                if call_id == "c2" && content == super::super::ABORTED_RESULT
+        ));
+        assert!(matches!(&msgs[4], Msg::User(t) if t == "again"));
+
+        // A trailing assistant call with no result at all is healed too.
+        let msgs = events_to_msgs(&[user_event("q", &[]), assistant_event("", &[call("c9")])]);
+        assert!(matches!(msgs.last(), Some(Msg::ToolResult { call_id, .. }) if call_id == "c9"));
+        // Complete rounds are left alone.
+        let msgs = events_to_msgs(&[
+            assistant_event("", &[call("c1")]),
+            tool_result_event("c1", "read_page", "hit", false, None),
+        ]);
+        assert_eq!(msgs.len(), 2);
     }
 
     #[test]

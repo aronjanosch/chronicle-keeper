@@ -394,9 +394,11 @@ fn restore_preview(ctx: &ToolCtx<'_>, args: &Value) -> Result<Value, String> {
         }
         "trash" => {
             let rel = single_trash_page(ctx, s(args, "id"))?;
-            Ok(
-                json!({ "path": rel, "old": Value::Null, "new": format!("Restore {rel} from the trash") }),
-            )
+            // No `new`: the UI shows a plain action card, not a fake diff.
+            Ok(json!({
+                "path": rel, "action": "restore",
+                "summary": format!("restore {rel} from the trash"),
+            }))
         }
         _ => Err("`source` must be history or trash".into()),
     }

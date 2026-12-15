@@ -177,11 +177,11 @@ function groupPreset(g, events) {
 // Pages with a `date:` the timeline can't read would otherwise vanish silently.
 function UnreadableDates({ items }) {
   if (!items?.length) return null;
-  return html`<div style=${{ margin: '0 0 18px', padding: '10px 14px', border: '1px dashed var(--line)', borderRadius: 8, fontSize: 13 }}>
+  return html`<div style=${{ margin: '0 0 18px', padding: '10px 14px', border: '1px dashed var(--rule-strong)', borderRadius: 8, background: 'var(--surface)', fontSize: 13 }}>
     <div style=${{ fontWeight: 600, marginBottom: 4 }}>${items.length === 1 ? 'One page has a date' : `${items.length} pages have dates`} the timeline can't read</div>
     <div style=${{ color: 'var(--ink-faint)', marginBottom: 6 }}>Use <code>year-month-day</code> with an optional era, e.g. <code>1374-08-12 DR</code>, <code>~890</code> or <code>-500</code>.</div>
     ${items.map((u) => html`<div key=${u.path}>
-      <a href="#" onClick=${(e) => { e.preventDefault(); navigate('page', { path: u.path }); }}>${u.title}</a>
+      <a href="#" style=${{ color: 'var(--burgundy)' }} onClick=${(e) => { e.preventDefault(); navigate('page', { path: u.path }); }}>${u.title}</a>
       <span style=${{ color: 'var(--ink-faint)' }}> — “${u.date}”</span>
     </div>`)}
   </div>`;

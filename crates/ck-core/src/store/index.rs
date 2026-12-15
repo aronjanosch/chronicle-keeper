@@ -232,6 +232,10 @@ fn scan_body(
                 }
             }
         }
+        // `[[name]]` inside an inline code span is an example, not a link —
+        // the renderer leaves it alone too.
+        let masked = mask_code_spans(line);
+        let line = masked.as_str();
         let bytes = line.as_bytes();
         let mut i = 0;
         while let Some(start) = line[i..].find("[[").map(|p| p + i) {
@@ -270,6 +274,48 @@ fn scan_body(
             }
         }
     }
+}
+
+/// Blank out inline code spans (`` `x` ``, ``` ``x`` ```), keeping byte
+/// offsets: each masked char becomes as many spaces as it has bytes. An
+/// unclosed backtick run is literal text, as in CommonMark.
+fn mask_code_spans(line: &str) -> String {
+    if !line.contains('`') {
+        return line.to_string();
+    }
+    let b = line.as_bytes();
+    let mut out = b.to_vec();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'`' {
+            i += 1;
+            continue;
+        }
+        let run = b[i..].iter().take_while(|&&c| c == b'`').count();
+        let open_end = i + run;
+        let mut j = open_end;
+        let mut close = None;
+        while j < b.len() {
+            if b[j] == b'`' {
+                let r = b[j..].iter().take_while(|&&c| c == b'`').count();
+                if r == run {
+                    close = Some(j);
+                    break;
+                }
+                j += r;
+            } else {
+                j += 1;
+            }
+        }
+        match close {
+            Some(c) => {
+                out[open_end..c].fill(b' ');
+                i = c + run;
+            }
+            None => i = open_end,
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| line.to_string())
 }
 
 fn rel_of(vault_root: &Path, abs: &Path) -> String {
@@ -1666,6 +1712,19 @@ mod tests {
         rebuild(&conn, &dir).unwrap();
         assert_eq!(unresolved_count(&conn).unwrap(), 0);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn links_inside_inline_code_are_not_links() {
+        let (mut h, mut l, mut m) = (Vec::new(), Vec::new(), Vec::new());
+        scan_body(
+            "Every `[[name]]` is a link, ``a `[[x]]` b``, but [[Real]] is. Ünïcode `ä[[y]]` [[Zwei]] `open [[Three]]",
+            &mut h,
+            &mut l,
+            &mut m,
+        );
+        let names: Vec<_> = l.iter().map(|x| x.link_text.as_str()).collect();
+        assert_eq!(names, ["Real", "Zwei", "Three"]);
     }
 
     #[test]

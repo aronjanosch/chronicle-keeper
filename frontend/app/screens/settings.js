@@ -331,7 +331,8 @@ export function SettingsScreen({ store }) {
       });
       setApiBase(store.apiBase);
       // Live reachability, Ollama-family only (other transports have no keyless probe).
-      for (const p of (store.llmProviders || []).filter((x) => x.id.startsWith('ollama'))) {
+      // A keyed provider without a key can't answer a ping — that's "No key", not "Unreachable".
+      for (const p of (store.llmProviders || []).filter((x) => x.id.startsWith('ollama') && (!x.needs_key || x.has_key))) {
         pingLlmProvider(p.id)
           .then((r) => setPings((m) => ({ ...m, [p.id]: !!r.ok })))
           .catch(() => setPings((m) => ({ ...m, [p.id]: false })));
@@ -398,8 +399,8 @@ export function SettingsScreen({ store }) {
             <input type="number" min="0" max="10" step="1" value=${f.llm_retry_attempts} onInput=${(e) => set('llm_retry_attempts', e.target.value)} style=${inp({ width: 100, fontFamily: 'var(--font-mono)' })} />
           </${Row}>
           <div style=${{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 12 }}>
-            ${providers.map((p) => html`<${ProviderCard} key=${p.id} p=${p} live=${pings[p.id]} />`)}
-            ${pings.ollama === false && html`<${OllamaHelp} model=${providers.find((p) => p.id === 'ollama')?.default_model} />`}
+            ${providers.map((p) => html`<${ProviderCard} key=${p.id} p=${p} live=${pings[p.id]} />
+              ${p.id === 'ollama' && pings.ollama === false && html`<${OllamaHelp} model=${p.default_model} />`}`)}
           </div>
         </${SettingsCard}>
 

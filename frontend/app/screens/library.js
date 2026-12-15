@@ -118,7 +118,7 @@ export function LibraryScreen({ store }) {
       primary=${newBtn} />`}
   >
     <div style=${{ marginBottom: 22 }}>
-      <div style=${{ fontSize: 11, fontWeight: 600, letterSpacing: '0.1em', textTransform: 'uppercase', color: 'var(--burgundy)', marginBottom: 4 }}>Welcome back</div>
+      <div style=${{ fontSize: 11, fontWeight: 600, letterSpacing: '0.1em', textTransform: 'uppercase', color: 'var(--burgundy)', marginBottom: 4 }}>${(store.campaigns || []).some((c) => c.campaign_id !== EXAMPLE_CAMPAIGN_ID) ? 'Welcome back' : 'Welcome'}</div>
       <h1 style=${{ fontFamily: 'var(--font-display)', fontSize: 32, fontWeight: 500, letterSpacing: '-0.02em', lineHeight: 1.1, color: 'var(--ink)' }}>
         Your <em style=${{ fontStyle: 'italic', color: 'var(--burgundy)' }}>chronicles</em>
       </h1>

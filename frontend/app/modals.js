@@ -467,6 +467,10 @@ function PickedChip({ label, onRemove }) {
 
 const yamlQuote = (s) => `"${String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 
+// Mirrors timeline::parse_world_date: circa prefix, signed year[-mm[-dd]],
+// optional era word — or an era on its own.
+const WORLD_DATE = /^(?:(?:~|c\.|ca\.)\s*)?(?:-?\d+(?:-\d+(?:-\d+)?)?(?:\s+\p{L}{1,12})?|\p{L}{1,12})$/u;
+
 function NewEventModal({ date: presetDate = '', order: presetOrder = '', onCreated }) {
   const [title, setTitle] = useState('');
   const [date, setDate] = useState(presetDate);
@@ -482,6 +486,11 @@ function NewEventModal({ date: presetDate = '', order: presetOrder = '', onCreat
     const t = title.trim();
     if (!t) { setErr('Title is required'); return; }
     if (!date.trim() && !String(order).trim()) { setErr('Give it a date or an order number'); return; }
+    if (date.trim() && !WORLD_DATE.test(date.trim())) {
+      setErr('The timeline can\'t read that date. Use year[-month[-day]] with an optional era, e.g. 1374-08-12 DR, ~890 or -500.');
+      return;
+    }
+    if (!date.trim() && !/^-?\d+$/.test(String(order).trim())) { setErr('Order must be a whole number'); return; }
     setBusy(true); setErr(null);
     const fm = ['---', 'kind: event'];
     if (date.trim()) fm.push(`date: ${yamlQuote(date.trim())}`);
@@ -494,7 +503,9 @@ function NewEventModal({ date: presetDate = '', order: presetOrder = '', onCreat
     if (summary.trim()) fm.push(`summary: ${yamlQuote(summary.trim())}`);
     fm.push('---');
     try {
-      const page = await createVaultPage(t, 'event', 'Events');
+      const folders = store.vaultFolders || [];
+      const folder = folders.find((f) => kindForFolder(f.split('/').pop()) === 'event') || 'Events';
+      const page = await createVaultPage(t, 'event', folder);
       await saveVaultPage(page.path, `${fm.join('\n')}\n\n# ${page.title}\n`);
       setOp(`Event saved to ${page.path}`, 'done');
       closeModal();

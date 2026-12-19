@@ -19,7 +19,12 @@ const stamp = { kind: 'stamp', points: [[0.3, 0.3]], width: 40 };
 assert.ok(brushHitsShape(stamp, [0.31, 0.3], 5, W, H)); assert.ok(!brushHitsShape(stamp, [0.6, 0.3], 5, W, H));
 const doc = { drawings: [{ id: 'p', kind: 'pen', points: stroke, width: 3 }, line], texts: [{ id: 't', x: 0.5, y: 0.5, size: 10 }] };
 const r = eraseAt(doc, [0.5, 0.5], 20, W, H);
-assert.ok(r.changed); assert.deepEqual(r.drawings.map((d) => d.id), ['p', 'p.1', undefined]); assert.equal(r.texts.length, 0);
+assert.ok(r.changed); assert.equal(r.drawings.length, 3); assert.equal(r.drawings[0].id, 'p'); assert.equal(r.drawings[2].id, undefined); assert.equal(r.texts.length, 0);
+assert.notEqual(r.drawings[1].id, 'p'); assert.ok(r.drawings[1].id.length < 64);
+// a second dab on the surviving run must not mint an id that is already taken
+const r2 = eraseAt({ drawings: r.drawings, texts: [] }, [0.3, 0.5], 20, W, H);
+const ids = r2.drawings.map((d) => d.id).filter(Boolean);
+assert.equal(new Set(ids).size, ids.length);
 assert.equal(eraseAt(doc, [0.95, 0.95], 5, W, H).changed, false);
 assert.equal(finishDrawing('line', [[0.1, 0.1], [0.1, 0.1]], 3, W, H), null);
 assert.equal(finishDrawing('line', [[0.1, 0.1], [0.2, 0.2]], 3, W, H).length, 2);

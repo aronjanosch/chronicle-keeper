@@ -33,9 +33,7 @@ pub fn parse_world_date(raw: &str, eras: &[String]) -> Option<WorldDate> {
     let mut era = None;
     let mut era_idx = 0usize;
     for (i, e) in eras.iter().enumerate() {
-        let lower = s.to_lowercase();
-        let el = e.to_lowercase();
-        if lower == el {
+        if s.to_lowercase() == e.to_lowercase() {
             return Some(WorldDate {
                 era_idx: i,
                 era: Some(e.clone()),
@@ -45,12 +43,32 @@ pub fn parse_world_date(raw: &str, eras: &[String]) -> Option<WorldDate> {
                 circa,
             });
         }
-        if let Some(rest) = lower.strip_suffix(&el) {
-            if rest.ends_with(' ') {
-                s = s[..rest.len()].trim_end();
-                era = Some(e.clone());
-                era_idx = i;
-                break;
+        // Compare the suffix on the original string: lowercasing can change
+        // byte lengths, so slicing by the lowercased length could panic.
+        let Some(cut) = s.len().checked_sub(e.len()) else {
+            continue;
+        };
+        let suffix_matches = s
+            .get(cut..)
+            .is_some_and(|t| t.to_lowercase() == e.to_lowercase());
+        if suffix_matches && s[..cut].ends_with(' ') {
+            s = s[..cut].trim_end();
+            era = Some(e.clone());
+            era_idx = i;
+            break;
+        }
+    }
+    // An era the calendar doesn't list (`1374-08-12 DR` in a fresh world)
+    // still parses; it sorts after every configured era.
+    if era.is_none() {
+        if let Some((head, tail)) = s.rsplit_once(' ') {
+            if !tail.is_empty()
+                && tail.chars().all(char::is_alphabetic)
+                && tail.chars().count() <= 12
+            {
+                s = head.trim_end();
+                era = Some(tail.to_string());
+                era_idx = eras.len();
             }
         }
     }
@@ -138,6 +156,27 @@ fn fm_bool(fm: &Value, key: &str) -> Option<bool> {
         },
         _ => None,
     }
+}
+
+/// Pages whose `date:` can't be read and that have no `order:` fallback,
+/// so they would silently miss the timeline: `{path, title, date}`.
+pub fn unreadable_dates(
+    rows: &[crate::store::index::PageFrontmatter],
+    cal: &CalendarConfig,
+) -> Vec<Value> {
+    rows.iter()
+        .filter_map(|(path, title, _, fm)| {
+            let fm: Value = serde_json::from_str(fm).ok()?;
+            let raw = fm_str(&fm, "date")?;
+            if raw.trim().is_empty()
+                || parse_world_date(&raw, &cal.eras).is_some()
+                || fm_int(&fm, &["order", "seq"]).is_some()
+            {
+                return None;
+            }
+            Some(json!({ "path": path, "title": title, "date": raw }))
+        })
+        .collect()
 }
 
 /// Sort key: (era_idx, dated, year, month, day, order). Order-only beats
@@ -243,6 +282,52 @@ mod tests {
         assert_eq!(display(&d, &[]), "212-05");
         assert!(parse_world_date("not a date", &c.eras).is_none());
         assert!(parse_world_date("1374-1-2-3", &c.eras).is_none());
+    }
+
+    #[test]
+    fn unknown_era_parses_and_sorts_after_configured_ones() {
+        let d = parse_world_date("1374-08-12 DR", &[]).unwrap();
+        assert_eq!(
+            (d.era_idx, d.era.as_deref(), d.year),
+            (0, Some("DR"), Some(1374))
+        );
+        let eras = vec!["NR".to_string()];
+        let d = parse_world_date("12 AD", &eras).unwrap();
+        assert_eq!(
+            (d.era_idx, d.era.as_deref(), d.year),
+            (1, Some("AD"), Some(12))
+        );
+        assert!(parse_world_date("Spring 1374", &eras).is_none());
+    }
+
+    #[test]
+    fn multibyte_era_suffix_does_not_panic() {
+        let eras = vec!["K".to_string()];
+        assert!(parse_world_date("\u{212A}\u{20AC} DR", &eras).is_none());
+        let d = parse_world_date("12 k", &eras).unwrap();
+        assert_eq!(d.era.as_deref(), Some("K"));
+    }
+
+    #[test]
+    fn unreadable_dates_lists_pages_the_timeline_drops() {
+        let rows = vec![
+            (
+                "a.md".into(),
+                "A".into(),
+                None,
+                r#"{"date":"Spring 1374"}"#.into(),
+            ),
+            ("b.md".into(), "B".into(), None, r#"{"date":"1374"}"#.into()),
+            (
+                "c.md".into(),
+                "C".into(),
+                None,
+                r#"{"date":"soon","order":3}"#.into(),
+            ),
+        ];
+        let out = unreadable_dates(&rows, &cal(&[], &[]));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["path"], "a.md");
     }
 
     #[test]

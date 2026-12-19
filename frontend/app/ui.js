@@ -19,6 +19,7 @@ const PATHS = {
   gem:      'm8 2 4 3-4 9-4-9 4-3ZM4 5h8M8 2v3M6 5l2 9M10 5l-2 9',
   cog:      null,
   plus:     'M8 3v10M3 8h10',
+  minus:    'M3 8h10',
   check:    'm3 8 3 3 7-7',
   'chev-r': 'm6 3 5 5-5 5',
   'chev-l': 'm10 3-5 5 5 5',

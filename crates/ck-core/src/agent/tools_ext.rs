@@ -563,6 +563,7 @@ fn plan_edit_map(ctx: &ToolCtx<'_>, args: &Value) -> Result<(atlas::MapDoc, Stri
                 id.push('x');
             }
             doc.regions.push(atlas::Region {
+                extra: Default::default(),
                 id,
                 name: name.to_string(),
                 points,

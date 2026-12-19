@@ -64,7 +64,7 @@ export function SessionsScreen({ store }) {
   return html`<${Shell}
     sidebar=${html`<${Sidebar} variant="campaign" active="sessions" campaign=${c} />`}
     topbar=${html`<${Topbar} title="Sessions" sub=${c.name}
-      actions=${html`<${Btn} kind="secondary" icon="mic" onClick=${() => navigate('newSession', { id: c.campaign_id, intent: 'record' })}>Add a past session</${Btn}>`}
+      actions=${html`<${Btn} kind="secondary" icon="mic" onClick=${() => navigate('newSession', { id: c.campaign_id, intent: 'record' })}>Add a session</${Btn}>`}
       primary=${html`<${Btn} kind="primary" icon="edit" onClick=${() => navigate('newSession', { id: c.campaign_id, intent: 'prepare' })}>Prepare a session</${Btn}>`} />`}
   >
     <div style=${{ marginBottom: 20 }}>
@@ -79,7 +79,7 @@ export function SessionsScreen({ store }) {
       </div>
       ${sessions.length
         ? sessions.map((s) => html`<${SessionRow} key=${s.session_id} s=${s} onClick=${() => loadSession(s.session_id)} />`)
-        : html`<${Empty} icon="scroll" title="No sessions yet">Add a past session — from a recording or from your notes — or prepare the next one.</${Empty}>`}
+        : html`<${Empty} icon="scroll" title="No sessions yet">Add a session you've played — from a recording or from your notes — or prepare the next one.</${Empty}>`}
     </div>
   </${Shell}>`;
 }

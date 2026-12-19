@@ -33,6 +33,8 @@ function artifactSource(a) {
 function transcriptOrigin(provider) {
   if (provider === 'sherpa') return 'on-device';
   if (provider === 'import') return 'imported';
+  // The example world ships a sample transcript; nothing was transcribed.
+  if (provider === 'example' || !provider) return '';
   return 'cloud';
 }
 
@@ -293,9 +295,11 @@ export function SessionScreen({ store }) {
   const hasT = store.transcripts.length > 0;
   const hasS = store.summaries.length > 0;
 
+  // A session written up from notes has a summary but no audio: nothing is pending.
+  const notesOnly = hasS && !hasT && !tracks.length;
   const stages = [
-    { key: 'u', label: 'Recording', done: tracks.length > 0, current: tracks.length === 0 && !hasT && !hasS, detail: tracks.length ? `${tracks.length} track${tracks.length === 1 ? '' : 's'}` : 'No upload', meta: tracks.length ? '' : 'Upload a recording' },
-    { key: 't', label: 'Transcribed', done: hasT, current: tracks.length > 0 && !hasT, detail: hasT ? artifactSource(store.transcripts[0]) : 'Pending', meta: hasT ? transcriptOrigin(store.transcripts[0].provider) : '' },
+    { key: 'u', label: 'Recording', done: tracks.length > 0, current: tracks.length === 0 && !hasT && !hasS, detail: tracks.length ? `${tracks.length} track${tracks.length === 1 ? '' : 's'}` : notesOnly ? 'None — from notes' : 'No upload', meta: tracks.length || notesOnly ? '' : 'Upload a recording' },
+    { key: 't', label: 'Transcribed', done: hasT, current: tracks.length > 0 && !hasT, detail: hasT ? artifactSource(store.transcripts[0]) : notesOnly ? 'Not needed' : 'Pending', meta: hasT ? transcriptOrigin(store.transcripts[0].provider) : '' },
     { key: 's', label: 'Summarized', done: hasS, current: hasT && !hasS, detail: hasS ? artifactSource(store.summaries[0]) : 'Pending', meta: hasS ? fmtDateTime(store.summaries[0].created_at) : '' },
   ];
 

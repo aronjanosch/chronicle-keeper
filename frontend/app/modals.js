@@ -287,7 +287,7 @@ function ProviderModal({ id }) {
         <${Btn} kind="ghost" disabled=${pulling} onClick=${pull}>${pulling ? 'Pulling…' : 'Pull now'}</${Btn}>
       </div>`}
       ${ollamaDown && html`<div style=${{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
-        <div style=${{ fontSize: 12.5, color: 'var(--burgundy-700)' }}>Ollama isn't running${modelList.error ? html` — <span style=${{ color: 'var(--ink-soft)' }}>${modelList.error}</span>` : '.'}</div>
+        <div style=${{ fontSize: 12.5, color: 'var(--burgundy-700)' }}>Ollama isn't running.</div>
         <${OllamaHelp} model=${p.default_model} />
         <div><${Btn} kind="ghost" size="sm" onClick=${refreshModels}>Check again</${Btn}></div>
       </div>`}

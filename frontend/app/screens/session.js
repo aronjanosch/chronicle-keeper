@@ -2,7 +2,7 @@
 // metadata. Preparation and post-session review run as Keeper skills.
 import { html, useState, useEffect } from '../../vendor/htm-preact-standalone.mjs';
 import { navigate, openModal, fmtDate, fmtDateTime, toneFor } from '../core.js';
-import { deleteArtifact, artifactContent, deleteSession, openCampaign, runTranscribe, saveSessionMetadata, saveSummaryEdit, createManualSummary, loadSession, importTranscript } from '../actions.js';
+import { deleteArtifact, artifactContent, deleteSession, openCampaign, runTranscribe, saveSessionMetadata, saveSummaryEdit, createManualSummary, loadSession, importTranscript, setSessionReviewed } from '../actions.js';
 import { Shell, Sidebar, Topbar } from '../shell.js';
 import { Icon, Sigil, Btn, Pipeline, Markdown, Empty, Menu, Card } from '../ui.js';
 import { loadPrep, prepOps } from '../prep.js';
@@ -294,6 +294,8 @@ export function SessionScreen({ store }) {
   const speakers = sess.speakers || [];
   const hasT = store.transcripts.length > 0;
   const hasS = store.summaries.length > 0;
+  const reviewedAt = sess.reviewed_at;
+  const localModel = (store.config?.summary_provider || 'ollama').toLowerCase() === 'ollama';
 
   // A session written up from notes has a summary but no audio: nothing is pending.
   const notesOnly = hasS && !hasT && !tracks.length;
@@ -301,9 +303,17 @@ export function SessionScreen({ store }) {
     { key: 'u', label: 'Recording', done: tracks.length > 0, current: tracks.length === 0 && !hasT && !hasS, detail: tracks.length ? `${tracks.length} track${tracks.length === 1 ? '' : 's'}` : notesOnly ? 'None — from notes' : 'No upload', meta: tracks.length || notesOnly ? '' : 'Upload a recording' },
     { key: 't', label: 'Transcribed', done: hasT, current: tracks.length > 0 && !hasT, detail: hasT ? artifactSource(store.transcripts[0]) : notesOnly ? 'Not needed' : 'Pending', meta: hasT ? transcriptOrigin(store.transcripts[0].provider) : '' },
     { key: 's', label: 'Summarized', done: hasS, current: hasT && !hasS, detail: hasS ? artifactSource(store.summaries[0]) : 'Pending', meta: hasS ? fmtDateTime(store.summaries[0].created_at) : '' },
+    {
+      key: 'r', label: 'Reviewed', done: !!reviewedAt, current: hasS && !reviewedAt,
+      detail: reviewedAt ? 'Marked as reviewed' : hasS ? 'Review with the Keeper' : 'Needs a summary first',
+      // The review edits pages through Keeper tools; small local models often can't drive them.
+      meta: reviewedAt ? fmtDateTime(reviewedAt) : (hasS && localModel ? 'needs a tool-capable model' : ''),
+      action: hasS && html`<a href="#" style=${{ fontSize: 11.5, color: 'var(--ink-muted)', textDecoration: 'underline', textUnderlineOffset: 2 }}
+        onClick=${(e) => { e.preventDefault(); setSessionReviewed(sess.session_id, !reviewedAt); }}>${reviewedAt ? 'Mark as not reviewed' : 'Mark as reviewed'}</a>`,
+    },
   ];
 
-  const reviewBtn = html`<${Btn} kind="primary" icon="book" onClick=${() => reviewSessionChat(cam)}>Review session</${Btn}>`;
+  const reviewBtn = html`<${Btn} kind=${reviewedAt ? 'secondary' : 'primary'} icon="book" onClick=${() => reviewSessionChat(cam)}>Review session</${Btn}>`;
 
   // Existing transcript/summary dominate: an imported transcript with no audio
   // must offer Summarize, not Upload, as primary.
@@ -317,7 +327,8 @@ export function SessionScreen({ store }) {
         })}>Re-summarize</${Btn}>
         ${reviewBtn}`)
     : tracks.length
-      ? html`<${Btn} kind="primary" icon="mic" onClick=${() => runTranscribe()}>Transcribe</${Btn}>`
+      ? html`<${Btn} kind=${hasS ? 'secondary' : 'primary'} icon="mic" onClick=${() => runTranscribe()}>Transcribe</${Btn}>
+        ${hasS ? reviewBtn : ''}`
       : hasS
         ? reviewBtn
         : html`<${Btn} kind="primary" icon="upload" onClick=${() => navigate('newSession', { id: cam.campaign_id, attach: sess.session_id })}>Upload recording</${Btn}>`;

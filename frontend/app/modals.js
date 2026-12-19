@@ -1,7 +1,7 @@
 // Overlay forms: campaign editor, session editor, transcribe, export, provider, viewer.
 import { html, useState, useEffect, useRef } from '../vendor/htm-preact-standalone.mjs';
 import { store, closeModal, navigate, setOp, openModal, apiFetch, fmtDateTime, toneFor, initials } from './core.js';
-import { Icon, Btn, Field, Input, Textarea, Select, Spinner, Avatar } from './ui.js';
+import { Icon, Btn, Field, Input, Textarea, Select, Spinner, Avatar, OllamaHelp } from './ui.js';
 import { CommandPalette } from './screens/palette.js';
 import { kindForFolder } from './folderKinds.js';
 import { loadPrep, prepOps } from './prep.js';
@@ -12,8 +12,8 @@ import { FolderIconModal } from './folderIconPicker.js';
 import {
   createCampaign, updateCampaign, saveSessionMetadata, loadSession,
   runExport,
-  loadLlmProviders, saveLlmProvider, testLlmProvider, fetchLlmModels,
-  pullOllamaModel, pollOllamaPull,
+  loadLlmProviders, saveLlmProvider, testLlmProvider,
+  pullOllamaModel, pollOllamaPull, fetchLlmModelList,
   importCodex, commitCodexImport,
   createPromptTemplate, updatePromptTemplate,
   enhanceVaultPages, loadVaultDiagnostics, exportWorld, revealPath,
@@ -233,25 +233,36 @@ function ProviderModal({ id }) {
   const [apiBase, setApiBase] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [status, setStatus] = useState(null);
-  const [liveModels, setLiveModels] = useState(null);
+  // Pending "Reset to default": an empty input alone means "keep the saved base".
+  const [resetBase, setResetBase] = useState(false);
+  const [modelList, setModelList] = useState(null); // { models, reachable, error }
   const [pulling, setPulling] = useState(false);
-  const refreshModels = () => fetchLlmModels(id).then((m) => setLiveModels(m));
+  const refreshModels = () => fetchLlmModelList(id).then(setModelList);
   useEffect(() => { if (p) refreshModels(); }, [id]);
   if (!p) { closeModal(); return null; }
+  const liveModels = modelList?.reachable ? modelList.models : null;
   const suggestions = liveModels?.length ? liveModels : (p.models || []);
 
   const trimmed = model.trim();
+  const ollamaDown = p.id === 'ollama' && modelList != null && !modelList.reachable;
   const notPulled = p.id === 'ollama' && liveModels != null && trimmed && !liveModels.includes(trimmed);
 
   async function save() {
     setStatus({ msg: 'Saving…' });
-    try { await saveLlmProvider(id, { api_key: apiKey.trim() || null, api_base: apiBase.trim() || null, default_model: model.trim() || null }); setApiKey(''); setStatus({ msg: 'Saved', ok: true }); }
-    catch (e) { setStatus({ msg: e.message, ok: false }); }
+    const base = apiBase.trim() || (resetBase ? '' : null);
+    try {
+      await saveLlmProvider(id, { api_key: apiKey.trim() || null, api_base: base, default_model: model.trim() || null });
+      setApiKey(''); setApiBase(''); setResetBase(false); setStatus({ msg: 'Saved', ok: true });
+      if (base != null) refreshModels();
+    } catch (e) { setStatus({ msg: e.message, ok: false }); }
   }
   async function test() {
     setStatus({ msg: 'Testing…' });
-    try { const r = await testLlmProvider(id, model.trim()); setStatus({ msg: r.ok ? `OK (${r.latency_ms}ms)` : (r.error || 'Failed'), ok: r.ok }); }
-    catch (e) { setStatus({ msg: e.message, ok: false }); }
+    const base = apiBase.trim() || (resetBase ? p.default_api_base : null);
+    try {
+      const r = await testLlmProvider(id, { model: trimmed, apiKey: apiKey.trim(), apiBase: base });
+      setStatus({ msg: r.ok ? `OK (${r.latency_ms}ms)` : (r.error || 'Failed'), ok: r.ok });
+    } catch (e) { setStatus({ msg: e.message, ok: false }); }
   }
   async function pull() {
     setPulling(true);
@@ -275,8 +286,18 @@ function ProviderModal({ id }) {
         <span>Not pulled yet${KNOWN_MODEL_SIZES[trimmed] ? ` (${KNOWN_MODEL_SIZES[trimmed]})` : ''}.</span>
         <${Btn} kind="ghost" disabled=${pulling} onClick=${pull}>${pulling ? 'Pulling…' : 'Pull now'}</${Btn}>
       </div>`}
+      ${ollamaDown && html`<div style=${{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+        <div style=${{ fontSize: 12.5, color: 'var(--burgundy-700)' }}>Ollama isn't running${modelList.error ? html` — <span style=${{ color: 'var(--ink-soft)' }}>${modelList.error}</span>` : '.'}</div>
+        <${OllamaHelp} model=${p.default_model} />
+        <div><${Btn} kind="ghost" size="sm" onClick=${refreshModels}>Check again</${Btn}></div>
+      </div>`}
     </${Field}>
-    <${Field} label=${`API base${p.has_custom_base ? ' (saved — enter to replace)' : (p.default_api_base ? '' : ' (optional)')}`}><${Input} value=${apiBase} onInput=${setApiBase} placeholder=${p.has_custom_base ? 'Custom base saved' : (p.default_api_base ? `Default: ${p.default_api_base}` : 'Provider default')} mono /></${Field}>
+    <${Field} label=${`API base${p.has_custom_base && !resetBase ? ' (saved — enter to replace)' : (p.default_api_base ? '' : ' (optional)')}`}>
+      <div style=${{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <div style=${{ flex: 1 }}><${Input} value=${apiBase} onInput=${(v) => { setApiBase(v); if (v.trim()) setResetBase(false); }} placeholder=${p.has_custom_base && !resetBase ? 'Custom base saved' : (p.default_api_base ? `Default: ${p.default_api_base}` : 'Provider default')} mono /></div>
+        ${p.has_custom_base && !resetBase && html`<${Btn} kind="ghost" size="sm" onClick=${() => { setApiBase(''); setResetBase(true); setStatus({ msg: 'Default base will be used after Save.' }); }}>Reset to default</${Btn}>`}
+      </div>
+    </${Field}>
     ${p.needs_key && html`<${Field} label=${`API key${p.has_key ? ' (saved — enter to replace)' : ''}`}><${Input} type="password" value=${apiKey} onInput=${setApiKey} placeholder=${p.has_key ? '••••••••' : 'Paste API key'} autocomplete="off" /></${Field}>`}
   </${ModalShell}>`;
 }

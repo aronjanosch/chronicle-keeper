@@ -7,7 +7,7 @@
 // the palette to mint codex pages. Maps persist as <world>/Atlas/<id>.json
 // with the art copied alongside; pages stay files-as-truth.
 import { html, useState, useEffect, useRef, useMemo, useCallback } from '../../vendor/htm-preact-standalone.mjs';
-import { navigate, apiFetch, apiBlob, store, setState, splitPageRef, fmtDateTime } from '../core.js';
+import { navigate, openModal, apiFetch, apiBlob, store, setState, splitPageRef, fmtDateTime } from '../core.js';
 import { loadAtlasMaps, createAtlasMap, saveAtlasMap, replaceAtlasMapArt, deleteAtlasMap, loadAtlasMapHistory, restoreAtlasMapVersion, pickMapImage, loadVaultTree, loadVaultLinks, createVaultPage, saveVaultPage, openCampaign } from '../actions.js';
 import { Shell, Sidebar, Topbar, useSidebarWidth, ResizeHandle } from '../shell.js';
 import { MeasureLayer, MeasureReadout, UNITS } from './atlasMeasure.js';
@@ -320,7 +320,7 @@ function NewEntryPanel({ kind, onCreate, onLink, onCancel, busy, title = 'New pi
   const folders = store.vaultFolders || [];
   const [folder, setFolder] = useState(folders.includes(k.folder) ? k.folder : '');
   const folderOptions = [
-    { value: '', label: '(vault root)' },
+    { value: '', label: '(Codex top level)' },
     ...folders.map((f) => ({ value: f, label: f })),
     ...(k.folder && !folders.includes(k.folder)
       ? [{ value: k.folder, label: `${k.folder} (new folder)` }] : []),
@@ -343,7 +343,7 @@ function NewEntryPanel({ kind, onCreate, onLink, onCancel, busy, title = 'New pi
       <${SealHead} kind=${kind} size=${30} />
       <div style=${{ flex: 1 }}>
         <div style=${{ fontSize: 11, fontWeight: 600, letterSpacing: '0.1em', textTransform: 'uppercase', color: 'var(--burgundy)' }}>${title} · ${k.label || 'Entry'}</div>
-        <div style=${{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--ink-faint)', marginTop: 1, display: 'flex', alignItems: 'center', gap: 4 }}><${Icon} name="folder" size=${10} /> ${folder || '(vault root)'}</div>
+        <div style=${{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--ink-faint)', marginTop: 1, display: 'flex', alignItems: 'center', gap: 4 }}><${Icon} name="folder" size=${10} /> ${folder || '(Codex top level)'}</div>
       </div>
       <button onClick=${onCancel} style=${{ width: 28, height: 28, borderRadius: 4, color: 'var(--ink-muted)', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'transparent', border: 'none', cursor: 'pointer' }}><${Icon} name="x" size=${14} /></button>
     </div>
@@ -1002,8 +1002,10 @@ function AtlasStage({ campaign, maps, initialMapId, initialPinId }) {
     setNewRegion(null);
   };
   const renameRegion = (r) => {
-    const name = window.prompt('Region name', r.name);
-    if (name && name.trim() && name.trim() !== r.name) saveRegion({ ...r, name: name.trim().slice(0, 200) });
+    openModal('textPrompt', {
+      title: 'Rename region', label: 'Region name', initial: r.name || '', confirmLabel: 'Rename',
+      onSubmit: (name) => { if (name !== r.name) saveRegion({ ...r, name: name.slice(0, 200) }); },
+    });
   };
   // Any other map can be a gateway target: a child map, a sibling, the next
   // dungeon level. Children are listed under the map they belong to.

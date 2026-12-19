@@ -37,6 +37,7 @@ setup (Ollama + getting API keys), the full workflow, and FAQ.
 - **Multiple worlds.** Keep separate campaigns/settings side by side, each a self-contained portable folder.
 - **Backlinks, tags & queries.** Wikilinks, typed relations, broken-link diagnostics, and dataview-lite queries.
 - **Import existing notes.** Bring a folder of notes and let the app distill them into wiki pages.
+- **Join mid-campaign.** Already playing? Paste what happened so far as a prologue, turn your notes into pages, and add past sessions from notes — as a GM or as a player (via a GM-safe world pack).
 
 **Session notes**
 - **On-device transcription (Parakeet native ASR).** Fast per-speaker transcripts from Craig ZIP tracks, 25 languages.
@@ -89,7 +90,7 @@ Grab the installer for your OS
 - AppImage: `chmod +x Chronicle*.AppImage` then run it.
 - Debian/Ubuntu: `sudo dpkg -i chronicle-keeper_*.deb`
 
-On first transcription the speech model (Parakeet TDT v3) downloads once.
+On first transcription the speech model (Parakeet TDT Ultra) downloads once.
 
 ## Set up your LLM
 

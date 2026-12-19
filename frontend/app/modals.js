@@ -408,7 +408,7 @@ const SHORTCUT_GROUPS = [
     ['⌘N', 'New page'], ['⌘⇧J', 'Quick capture'],
   ] },
   { head: 'Page', keys: [
-    ['⌘F', 'Find in page'], ['⌘\\', 'Toggle the vault panel (⌘B outside the editor)'], ['⌘⇧K', 'Toggle the side panel'], ['⌘S', 'Save now'], ['⌘/', 'This cheat sheet'],
+    ['⌘F', 'Find in page'], ['⌘\\', 'Toggle the Codex panel (⌘B outside the editor)'], ['⌘⇧K', 'Toggle the side panel'], ['⌘S', 'Save now'], ['⌘/', 'This cheat sheet'],
   ] },
   { head: 'Editor', keys: [
     ['⌘B / ⌘I', 'Bold / italic'], ['⌘L', 'Wrap as [[wikilink]]'],
@@ -541,7 +541,7 @@ function MovePageModal({ name, folders = [], current = '', onSubmit }) {
   const [dest, setDest] = useState(current);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(null);
-  const options = [{ value: '', label: 'Vault root' }, ...folders.map((f) => ({ value: f, label: f }))];
+  const options = [{ value: '', label: 'Codex (top level)' }, ...folders.map((f) => ({ value: f, label: f }))];
   async function go() {
     setBusy(true); setErr(null);
     try { await onSubmit(dest); closeModal(); }
@@ -695,7 +695,7 @@ function PromotePageModal({ page, folders = [] }) {
     setKind(k);
     if (!touched) setDest(folderForKind(k, folders) ?? currentDir);
   }
-  const options = [{ value: '', label: 'Vault root' }, ...folders.map((f) => ({ value: f, label: f }))];
+  const options = [{ value: '', label: 'Codex (top level)' }, ...folders.map((f) => ({ value: f, label: f }))];
   async function go() {
     setBusy(true); setErr(null);
     try {
@@ -1262,7 +1262,7 @@ function VaultDiagnosticsModal() {
   const empty = diag && !diag.broken_links.length && !diag.broken_media.length
     && !diag.orphans.length && !diag.conflicts.length && !diag.scan_errors.length;
 
-  return html`<${ModalShell} title="Vault diagnostics" wide>
+  return html`<${ModalShell} title="Codex diagnostics" wide>
     ${!diag && html`<${Spinner} />`}
     ${empty && html`<div style=${{ fontSize: 13, color: 'var(--ink-muted)' }}>All clear — no broken links, orphans, or conflicts.</div>`}
     ${diag && html`<div style=${{ display: 'flex', flexDirection: 'column', gap: 16 }}>

@@ -1,6 +1,6 @@
 // Screen — New World (Phase 1.7-C). Recreates design/project/screens/new-world.jsx.
 import { html, useState, useEffect } from '../../vendor/htm-preact-standalone.mjs';
-import { navigate, slugify, initials } from '../core.js';
+import { navigate, slugify, initials, openModal } from '../core.js';
 import { addExampleWorld, createCampaign, loadGenrePacks, pickVaultFolder, sniffVault } from '../actions.js';
 import { Shell, Sidebar, Topbar } from '../shell.js';
 import { Icon, Btn, Field, Input, Select, Textarea } from '../ui.js';
@@ -119,7 +119,7 @@ function VaultPreview({ f, sniff }) {
       { depth: 1, icon: 'folder', name: 'Sessions/', note: 'added' },
       { depth: 1, icon: 'cog', name: '.ck/config.toml', note: 'added', dim: true },
     ];
-    note = 'Not a Chronicle Keeper world yet — a fresh Codex is set up next to the existing files. To bring the notes in, use Codex → Import notes afterwards.';
+    note = 'Not a Chronicle Keeper world yet — a fresh Codex is set up next to the existing files. To bring the notes in, use Codex → Copy in a Markdown folder or Import notes with AI afterwards.';
   } else {
     rows = [
       { depth: 0, icon: 'folder', name: `${root}/` },
@@ -150,6 +150,7 @@ export function NewWorldScreen() {
     mode: 'fresh',
     world_path: '',
     scaffold: false,
+    fromPack: false,
     detailsOpen: false,
   });
   const [busy, setBusy] = useState(false);
@@ -173,12 +174,8 @@ export function NewWorldScreen() {
   const sigilCh = (initials(f.name.trim()) || '?').slice(0, 1);
 
   async function chooseFolder() {
-    const picked = await pickVaultFolder();
+    const picked = await pickVaultFolder('Choose a world folder');
     if (picked) set('world_path', picked);
-    else {
-      const typed = window.prompt('Enter world folder path:');
-      if (typed?.trim()) set('world_path', typed.trim());
-    }
   }
 
   async function addExample() {
@@ -198,8 +195,10 @@ export function NewWorldScreen() {
         name: f.name.trim(),
         players,
         vault_path: f.world_path.trim() || null,
-        scaffold: f.mode === 'fresh' && f.scaffold,
+        scaffold: f.mode === 'fresh' && f.scaffold && !f.fromPack,
       });
+      // createCampaign has opened the new world; its pack import reviews before writing.
+      if (f.mode === 'fresh' && f.fromPack) openModal('importPack');
     } catch (e) {
       setErr(e.message);
       setBusy(false);
@@ -310,13 +309,13 @@ export function NewWorldScreen() {
               <${VaultRadio}
                 checked=${f.mode === 'fresh'}
                 onSelect=${() => set('mode', 'fresh')}
-                title="Create a fresh vault"
+                title="Create a new world folder"
                 description="An empty world — optionally with starter Codex folders." />
               <${VaultRadio}
                 checked=${f.mode === 'existing'}
                 onSelect=${() => set('mode', 'existing')}
                 title="Open an existing world"
-                description="Re-open a Chronicle Keeper world folder (e.g. moved or restored). To bring in Obsidian notes, create the world first, then Codex → Import notes." />
+                description="Re-open a Chronicle Keeper world folder (e.g. moved or restored). To bring in existing notes, create the world first — its overview shows you how." />
             </div>
 
             <div style=${fieldLabel}>Folder</div>
@@ -331,15 +330,20 @@ export function NewWorldScreen() {
               <div style=${{ ...fieldLabel, marginBottom: 8 }}>Starter structure</div>
               <div style=${{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <${VaultRadio}
-                  checked=${!f.scaffold}
-                  onSelect=${() => set('scaffold', false)}
+                  checked=${!f.scaffold && !f.fromPack}
+                  onSelect=${() => setF((s) => ({ ...s, scaffold: false, fromPack: false }))}
                   title="Empty Codex"
                   description="Blank Codex — add folders and pages as you go." />
                 <${VaultRadio}
-                  checked=${f.scaffold}
-                  onSelect=${() => set('scaffold', true)}
+                  checked=${f.scaffold && !f.fromPack}
+                  onSelect=${() => setF((s) => ({ ...s, scaffold: true, fromPack: false }))}
                   title="Starter folders"
                   description="Creates NPCs, Places, Factions, Items, and Lore under Codex/." />
+                <${VaultRadio}
+                  checked=${f.fromPack}
+                  onSelect=${() => setF((s) => ({ ...s, scaffold: false, fromPack: true }))}
+                  title="From a world pack"
+                  description="Start from a pack someone shared — e.g. your GM's player-safe pages. You pick the zip right after creating." />
               </div>
             </div>`}
           </div>

@@ -119,6 +119,6 @@ export function PinnedRecent({ campaign, onOpen, act }) {
       right=${html`<span style=${{ fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>${recentOpen ? '▾' : '▸'}</span>`}>Recent</${Label}>`}
     ${recentOpen && recent.map((p) => html`<${Row} key=${p.path} page=${p} active=${p.path === cur}
       onOpen=${(e) => onOpen(p, e)} onMenu=${menu(p, false)} />`)}
-    <${Label}>Vault</${Label}>
+    <${Label}>Codex</${Label}>
   </div>`;
 }

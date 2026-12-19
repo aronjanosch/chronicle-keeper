@@ -106,9 +106,9 @@ function GettingStarted({ campaign, vaultPages }) {
     <div style=${{ display: 'flex', flexWrap: 'wrap' }}>
       <div style=${{ ...col, borderRight: '1px solid var(--rule-soft)' }}>
         <div style=${head}>Starting fresh</div>
-        <div style=${sub}>Record your next session (a Craig Bot zip or any audio file). Chronicle Keeper transcribes it on this device, summarizes it, and helps grow the Codex from it.</div>
+        <div style=${sub}>After you play, add the session's recording (a Craig Bot zip or any audio file). Chronicle Keeper transcribes it on this device, summarizes it, and helps grow the Codex from it.</div>
         <div style=${{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <${Btn} kind="primary" size="sm" icon="mic" onClick=${() => navigate('newSession', { id: cid, intent: 'record' })}>Add a recorded session</${Btn}>
+          <${Btn} kind="primary" size="sm" icon="mic" onClick=${() => navigate('newSession', { id: cid, intent: 'record' })}>Add a past session</${Btn}>
           <${Btn} kind="ghost" size="sm" icon="edit" onClick=${() => navigate('newSession', { id: cid, intent: 'prepare' })}>Prepare a session</${Btn}>
         </div>
       </div>
@@ -122,6 +122,10 @@ function GettingStarted({ campaign, vaultPages }) {
         <${Step} done=${hasPages} title="Turn your notes into Codex pages"
           action=${html`<${Btn} kind="secondary" size="sm" icon="sparkle" onClick=${() => openModal('codexImport')}>Import</${Btn}>`}>
           The AI picks out people, places, factions and items. You review everything before it is saved.
+        </${Step}>
+        <${Step} title="Got a world pack from your GM?"
+          action=${html`<${Btn} kind="secondary" size="sm" icon="upload" onClick=${() => openModal('importPack')}>Import</${Btn}>`}>
+          Bring in the pages they shared. You review every change first.
         </${Step}>
         <${Step} title="Add past sessions you have notes for"
           action=${html`<${Btn} kind="secondary" size="sm" onClick=${() => navigate('newSession', { id: cid, intent: 'record' })}>Add</${Btn}>`}>
@@ -236,7 +240,7 @@ export function CampaignScreen({ store }) {
   return html`<${Shell}
     sidebar=${html`<${Sidebar} variant="campaign" active="overview" campaign=${c} />`}
     topbar=${html`<${Topbar} title=${c.name} sub="Overview"
-      primary=${html`<${Btn} kind="primary" icon="mic" onClick=${() => navigate('newSession', { id: c.campaign_id, intent: 'record' })}>Add a recorded session</${Btn}>`}
+      primary=${html`<${Btn} kind="primary" icon="mic" onClick=${() => navigate('newSession', { id: c.campaign_id, intent: 'record' })}>Add a past session</${Btn}>`}
       overflow=${[
           { label: 'Edit world', icon: 'edit', onClick: () => openModal('campaign', { edit: c }) },
           { label: 'Apply a genre pack…', icon: 'book', hidden: !c.vault_path, onClick: () => openModal('genrePack') },
@@ -283,7 +287,7 @@ export function CampaignScreen({ store }) {
         <div style=${{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 6, fontVariantNumeric: 'tabular-nums' }}>#${latest.session_number} · ${fmtDate(latest.date) || '—'}</div>
         <div style=${{ height: 1, background: 'var(--rule-soft)', margin: '10px 0' }} />
         <div style=${{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-          <${StagePill} stage="upload" complete=${!!latest.has_tracks} current=${!latest.has_tracks} />
+          <${StagePill} stage="upload" complete=${!!latest.has_tracks} current=${!latest.has_tracks && !latest.has_transcription && !latest.has_summary} />
           <${StagePill} stage="transcribe" complete=${!!latest.has_transcription} current=${!!latest.has_tracks && !latest.has_transcription} />
           <${StagePill} stage="summarize" complete=${!!latest.has_summary} current=${!!latest.has_transcription && !latest.has_summary} />
         </div>

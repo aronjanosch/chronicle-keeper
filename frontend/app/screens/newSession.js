@@ -169,7 +169,7 @@ export function NewSessionScreen({ store }) {
         title: title.trim() || null, date: date || null,
         metadata: meta || EMPTY_META, notes: notes.trim() || null,
       });
-      await loadSession(id); // navigates to session screen
+      if (!(await loadSession(id))) { setBusy(false); return; } // navigates on success
       if (transcribeNow) runTranscribe();  // fire-and-forget; banner shows progress
     } catch (e) { setErr(e.message); setBusy(false); }
   }

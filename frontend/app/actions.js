@@ -33,7 +33,7 @@ export async function openCampaign(id) {
     // Chats are per-world: drop a previous world's chat binding so the Keeper
     // never posts a stale chatId to this world's root (→ "Chat not found").
     const keeper = store.keeper && store.keeper.campaignId !== id
-      ? { ...store.keeper, campaignId: id, chatId: null, events: [], attachments: [], live: null, error: null }
+      ? { ...store.keeper, campaignId: id, chatId: null, events: [], attachments: [], live: null, error: null, undoable: 0, draft: '' }
       : store.keeper;
     setState({
       campaign,

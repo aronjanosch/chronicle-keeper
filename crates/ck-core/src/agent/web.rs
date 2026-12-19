@@ -131,7 +131,9 @@ fn looks_like_html(s: &str) -> bool {
 /// Pull (title, url, snippet) triples out of the DDG HTML response. Anchored on
 /// the `result__a` link class; the snippet on the sibling `result__snippet`.
 fn parse_ddg(html: &str, limit: usize) -> Vec<(String, String, String)> {
-    let lower = html.to_lowercase();
+    // ASCII-only lowering keeps byte offsets identical to `html`, so they can
+    // index the original (`to_lowercase` changes lengths, e.g. `İ`).
+    let lower = html.to_ascii_lowercase();
     let mut out = Vec::new();
     let mut pos = 0;
     while out.len() < limit {
@@ -264,7 +266,8 @@ fn is_break_tag(tag: &str) -> bool {
 
 /// Drop every `<tag …>…</tag>` block (case-insensitive).
 fn remove_block(s: &str, tag: &str) -> String {
-    let lower = s.to_lowercase();
+    // Byte offsets in `lower` must match `s` — see `parse_ddg`.
+    let lower = s.to_ascii_lowercase();
     let open = format!("<{tag}");
     let close = format!("</{tag}>");
     let mut out = String::with_capacity(s.len());
@@ -368,12 +371,15 @@ fn percent_decode(s: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
-            b'%' if i + 3 <= bytes.len() => match u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                Ok(b) => {
+            b'%' if i + 3 <= bytes.len() => match std::str::from_utf8(&bytes[i + 1..i + 3])
+                .ok()
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+            {
+                Some(b) => {
                     out.push(b);
                     i += 3;
                 }
-                Err(_) => {
+                None => {
                     out.push(b'%');
                     i += 1;
                 }
@@ -422,5 +428,19 @@ mod tests {
         assert_eq!(r[0].0, "Title One");
         assert_eq!(r[0].1, "https://a.test/p");
         assert_eq!(r[0].2, "Snippet text here");
+    }
+
+    #[test]
+    fn non_ascii_case_folding_does_not_panic() {
+        // `İ`.to_lowercase() is longer than `İ`, which used to shift offsets.
+        assert_eq!(strip_tags("İ<script>x</script>über"), "İüber");
+        assert_eq!(remove_block("İ<SCRIPT>x</script>über", "script"), "İüber");
+        let html = r#"İ<a class="result__a" href="https://a.test/İ">İtle</a>
+            <a class="result__snippet" href="x">über</a>"#;
+        let r = parse_ddg(html, 5);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].0, "İtle");
+        assert_eq!(r[0].2, "über");
+        assert_eq!(percent_decode("%aé"), "%aé");
     }
 }

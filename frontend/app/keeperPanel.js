@@ -6,7 +6,7 @@
 import { html, useState, useEffect, useRef } from '../vendor/htm-preact-standalone.mjs';
 import { apiFetch, apiJson, apiStream, bump, navigate, openInNewTab, setOp, setState, store } from './core.js';
 import { Icon, Spinner, renderBlockHtml, wikilinkClick, openContextMenu } from './ui.js';
-import { loadLlmProviders, fetchLlmModels, loadVaultTree, loadSkills, loadAtlasMaps, loadSession, copyText } from './actions.js';
+import { loadLlmProviders, fetchLlmModels, loadVaultTree, loadSkills, loadAtlasMaps, loadSession, copyText, pingLlmProvider } from './actions.js';
 import { buildItems, liveItems, summarizeSteps, isEmptyResult, estimateTokens, contextLimit, fmtTokens } from './keeperTrace.js';
 
 // store.keeper = { open, chatId, campaignId, events[], attachments[], error, mode }
@@ -106,6 +106,30 @@ function clearRun(chatId) {
 // Providers usable right now: keyless (Ollama) or with a saved key.
 export function configuredProviders() {
   return (store.llmProviders || []).filter((p) => !p.needs_key || p.has_key);
+}
+
+// Ollama is always "configured" (keyless), so also check it is actually up
+// when it's the provider in use. Sets store.keeperLlmDown for the banner.
+let llmCheckAt = 0;
+export function checkKeeperLlm(provider) {
+  if (provider !== 'ollama') { if (store.keeperLlmDown) setState({ keeperLlmDown: false }); return; }
+  if (Date.now() - llmCheckAt < 15000) return;
+  llmCheckAt = Date.now();
+  pingLlmProvider('ollama')
+    .then((r) => setState({ keeperLlmDown: !r.ok }))
+    .catch(() => setState({ keeperLlmDown: true }));
+}
+
+// Errors that mean "the model can't be reached" rather than a bad answer.
+export function isConnectionError(msg) {
+  return /connect|connection|refused|unreachable|reach|timed out|timeout|network|failed to fetch|dns|resolve/i.test(String(msg || ''));
+}
+
+function ErrorLine({ message }) {
+  return html`<div style=${{ margin: '8px 0', fontSize: 12, color: 'var(--burgundy-700)', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+    <span>⚠ ${message}</span>
+    ${isConnectionError(message) && html`<button class="btn" style=${{ fontSize: 11.5, padding: '2px 8px' }} onClick=${() => navigate('settings')}>Open Settings</button>`}
+  </div>`;
 }
 
 // What a fresh chat starts on: the default provider on its last-used model
@@ -245,6 +269,10 @@ export function reviewSessionChat(cam) {
     `Review ${sessionLabel(cam)}: mark the prep outcomes, update the world, and collect unused ideas.`);
 }
 
+// Per-chat fetch controllers, so Stop can also cut the stream client-side if
+// the server doesn't close it promptly.
+const streamControllers = new Map();
+
 export async function sendMessage(text, images = []) {
   const cid = store.campaign?.campaign_id;
   let k = keeperState();
@@ -263,6 +291,10 @@ export async function sendMessage(text, images = []) {
   patchKeeper({ events, error: null });
   setState({ keeperRuns: { ...store.keeperRuns, [chatId]: { chatId, campaignId: cid, live: { text: '', tools: [] } } } });
   let toolsRan = false;
+  const ctrl = new AbortController();
+  streamControllers.set(chatId, ctrl);
+  // A run in another world must not reload this world's tree/maps.
+  const sameWorld = () => store.campaign?.campaign_id === cid;
   try {
     const body = { text, mode: k.mode };
     if (images.length) body.images = images.map((i) => ({ media_type: i.media_type, data: i.data }));
@@ -298,8 +330,8 @@ export async function sendMessage(text, images = []) {
         if (live.text.trim() && isFocused()) {
           patchKeeper({ events: [...keeperState().events, { type: 'assistant', text: live.text }] });
         }
-        if (!ev.is_error && VAULT_WRITE_TOOLS.has(ev.name)) { loadVaultTree(cid); bump('vault'); }
-        if (!ev.is_error && ATLAS_WRITE_TOOLS.has(ev.name)) loadAtlasMaps(cid);
+        if (!ev.is_error && VAULT_WRITE_TOOLS.has(ev.name) && sameWorld()) { loadVaultTree(cid); bump('vault'); }
+        if (!ev.is_error && ATLAS_WRITE_TOOLS.has(ev.name) && sameWorld()) loadAtlasMaps(cid);
       } else if (ev.type === 'notice') {
         // Mode change (e.g. grounded fallback) — show it inline right away;
         // the post-stream reload picks up the persisted event either way.
@@ -307,20 +339,24 @@ export async function sendMessage(text, images = []) {
       } else if (ev.type === 'error') {
         if (isFocused()) patchKeeper({ error: ev.message });
       }
-    });
+    }, { signal: ctrl.signal });
   } catch (e) {
-    if (isFocused()) patchKeeper({ error: String(e.message || e) });
+    if (e?.name !== 'AbortError' && isFocused()) patchKeeper({ error: String(e.message || e) });
   }
+  streamControllers.delete(chatId);
   // Authoritative reload: persisted jsonl is the truth for the transcript.
   // Only apply it to store.keeper if this chat is still the one displayed —
   // otherwise leave it alone, the next openChat() will fetch it fresh.
   try {
     const { events: fresh, undoable } = await apiFetch(`/campaigns/${cid}/agent/chats/${chatId}`);
-    if (isFocused()) patchKeeper({ events: fresh, undoable: undoable || 0 });
+    // A persisted error event already renders in the transcript — drop the
+    // live copy so it doesn't show twice.
+    const endsInError = fresh.length && fresh[fresh.length - 1].type === 'error';
+    if (isFocused()) patchKeeper({ events: fresh, undoable: undoable || 0, ...(endsInError ? { error: null } : {}) });
   } catch (_) {}
   clearRun(chatId);
   bump('keeper'); // chat list title/count, brief staleness, memories
-  if (toolsRan) { loadVaultTree(cid); bump('vault'); } // tools may have touched pages
+  if (toolsRan && sameWorld()) { loadVaultTree(cid); bump('vault'); } // tools may have touched pages
 }
 
 // /compact: summarize the chat into a boundary so the context resets. The full
@@ -356,6 +392,10 @@ export async function abortRun(chatId) {
   const id = chatId || keeperState().chatId;
   if (!cid || !id) return;
   try { await apiJson(`/campaigns/${cid}/agent/chats/${id}/abort`, 'POST', {}); } catch (_) {}
+  // The server ends the stream itself once the run notices the stop; only
+  // cut it client-side if that hasn't happened shortly after.
+  const ctrl = streamControllers.get(id);
+  if (ctrl) setTimeout(() => { if (streamControllers.get(id) === ctrl) ctrl.abort(); }, 3000);
 }
 
 // If this chat is mid-turn, also flip its live run so the very next gate
@@ -404,8 +444,9 @@ export async function undoLast() {
   const k = keeperState();
   if (!cid || !k.chatId || k.live) return;
   try {
-    const { restored, remaining } = await apiJson(`/campaigns/${cid}/agent/chats/${k.chatId}/undo`, 'POST', { scope: 'last' });
-    setOp(restored.length ? `Restored ${restored.join(', ')}` : 'Nothing to undo', restored.length ? 'done' : '');
+    const { restored, failed, remaining } = await apiJson(`/campaigns/${cid}/agent/chats/${k.chatId}/undo`, 'POST', { scope: 'last' });
+    if (failed && failed.length) setOp(`Couldn't undo part of that change: ${failed.join('; ')}`, 'error');
+    else setOp(restored.length ? `Restored ${restored.join(', ')}` : 'Nothing to undo', restored.length ? 'done' : '');
     if (typeof remaining === 'number') patchKeeper({ undoable: remaining });
     if (restored.length) {
       loadVaultTree(cid);
@@ -638,6 +679,9 @@ function TodoList({ items }) {
   </div>`;
 }
 
+// Structural actions always ask: "Allow for this chat" never covers them.
+const STRUCTURAL_TOOLS = new Set(['rename_page', 'move_page', 'delete_page', 'create_folder']);
+
 function PermissionCard({ ask }) {
   const d = ask.diff || {};
   const isShell = d.command != null;
@@ -657,10 +701,11 @@ function PermissionCard({ ask }) {
       ${isShell && html`<div style=${{ fontFamily: 'var(--font-mono)', fontSize: 12, background: 'var(--ink)', color: '#F2ECE0', padding: '8px 10px', borderRadius: 6, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>$ ${d.command}</div>
         <div style=${{ fontSize: 11, color: 'var(--ink-faint)', marginTop: 4 }}>in ${d.cwd || 'the world folder'}</div>`}
       ${!isShell && !isStructural && html`<${DiffView} diff=${d} />`}
+      ${d.note && html`<div style=${{ fontSize: 12, color: 'var(--ink-muted)' }}>${d.note}</div>`}
     </div>
     <div style=${{ display: 'flex', gap: 8, padding: '0 10px 10px' }}>
       <button class="btn btn-primary" onClick=${() => decide(ask.requestId, 'allow_once')}>Allow once</button>
-      ${!isShell && !isFoundry && !isWeb && html`<button class="btn" onClick=${() => decide(ask.requestId, 'allow_chat')}>Allow for this chat</button>`}
+      ${!isShell && !isFoundry && !isWeb && !STRUCTURAL_TOOLS.has(ask.name) && html`<button class="btn" onClick=${() => decide(ask.requestId, 'allow_chat')}>Allow for this chat</button>`}
       <button class="btn" style=${{ marginLeft: 'auto', color: 'var(--burgundy-700)' }} onClick=${() => decide(ask.requestId, 'deny')}>Deny</button>
     </div>
   </div>`;
@@ -835,7 +880,7 @@ function EventRow({ ev }) {
     </div>`;
   }
   if (ev.type === 'error') {
-    return html`<div style=${{ margin: '8px 0', fontSize: 12, color: 'var(--burgundy-700)' }}>⚠ ${ev.message}</div>`;
+    return html`<${ErrorLine} message=${ev.message} />`;
   }
   if (ev.type === 'aborted') {
     return html`<div style=${{ margin: '8px 0', fontSize: 12, color: 'var(--ink-faint)', fontStyle: 'italic' }}>Stopped.</div>`;
@@ -1306,6 +1351,14 @@ function renderItem(it, key, k) {
   return html`<${EventRow} key=${key} ev=${it.ev} />`;
 }
 
+// Clicking one fills the composer; nothing is sent until the user does.
+const EXAMPLE_PROMPTS = [
+  'What happened in the last session?',
+  'Who are the most important NPCs so far?',
+  'Which pages are still stubs or have open questions?',
+  'Help me prepare the next session.',
+];
+
 export function Transcript({ k, empty }) {
   const ref = useRef(null);
   const pinned = useRef(true);
@@ -1321,6 +1374,11 @@ export function Transcript({ k, empty }) {
   return html`<div ref=${ref} onScroll=${onScroll} style=${{ flex: 1, overflow: 'auto', padding: '6px 14px' }}>
     ${isEmpty && (empty || html`<div style=${{ color: 'var(--ink-faint)', fontSize: 13, padding: '24px 8px', textAlign: 'center', lineHeight: 1.6 }}>
       The Keeper knows this world's Codex and sessions.<br />Ask about people, places, or what happened.
+      <div style=${{ display: 'flex', flexDirection: 'column', gap: 5, margin: '14px auto 10px', maxWidth: 320 }}>
+        ${EXAMPLE_PROMPTS.map((p) => html`<button key=${p} class="btn" style=${{ justifyContent: 'flex-start', fontSize: 12.5, textAlign: 'left' }}
+          onClick=${() => patchKeeper({ draft: p })}>${p}</button>`)}
+      </div>
+      <div style=${{ fontSize: 12 }}>Changes ask for approval first and can be undone.</div>
     </div>`)}
     ${items.map((it, n) => renderItem(it, n, k))}
     ${k.live && k.live.todos && html`<${TodoList} items=${k.live.todos} />`}
@@ -1333,7 +1391,7 @@ export function Transcript({ k, empty }) {
       ${k.live.question && html`<${QuestionCard} q=${k.live.question} />`}
       ${!k.live.text && !k.live.ask && !k.live.question && !k.live.tools.length && html`<div style=${{ padding: '8px 0' }}><${Spinner} size=${14} /></div>`}
     `}
-    ${k.error && html`<div style=${{ margin: '8px 0', fontSize: 12, color: 'var(--burgundy-700)' }}>⚠ ${k.error}</div>`}
+    ${k.error && html`<${ErrorLine} message=${k.error} />`}
   </div>`;
 }
 
@@ -1356,15 +1414,23 @@ function SkillChips() {
 export function Conversation({ k, empty }) {
   const { dragging, bind } = useDropAttachments();
   const noProvider = !configuredProviders().length;
+  const provider = k.provider || defaultPick().provider;
+  useEffect(() => { checkKeeperLlm(provider); }, [provider]);
+  const llmDown = !noProvider && provider === 'ollama' && store.keeperLlmDown;
   return html`<div style=${{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, position: 'relative' }} ...${bind}>
     ${noProvider && html`<div style=${{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', borderBottom: '1px solid var(--rule-soft)', background: 'var(--paper-deep)', fontSize: 12.5, color: 'var(--ink-muted)' }}>
       <${Icon} name="feather" size=${13} />
       <span style=${{ flex: 1 }}>The Keeper needs a language model. Set one up in Settings — Ollama is free and runs locally.</span>
       <button class="btn" onClick=${() => navigate('settings')}>Open Settings</button>
     </div>`}
+    ${llmDown && html`<div style=${{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', borderBottom: '1px solid var(--rule-soft)', background: 'var(--paper-deep)', fontSize: 12.5, color: 'var(--ink-muted)' }}>
+      <${Icon} name="feather" size=${13} />
+      <span style=${{ flex: 1 }}>The Keeper needs a language model, and Ollama isn't reachable. Start Ollama, or set up another provider in Settings.</span>
+      <button class="btn" onClick=${() => navigate('settings')}>Open Settings</button>
+    </div>`}
     <${Transcript} k=${k} empty=${empty} />
     ${k.undoable > 0 && !k.live && html`<div style=${{ display: 'flex', alignItems: 'center', gap: 7, padding: '4px 12px', borderTop: '1px solid var(--rule-soft)', fontSize: 12, color: 'var(--ink-muted)' }}>
-      <span style=${{ flex: 1 }}>The Keeper changed ${k.undoable} ${k.undoable === 1 ? 'file' : 'files'} in this chat.</span>
+      <span style=${{ flex: 1 }}>The Keeper made ${k.undoable} ${k.undoable === 1 ? 'change' : 'changes'} in this chat.</span>
       <button class="btn" onClick=${undoLast} title="Revert the Keeper's most recent change">
         <${Icon} name="undo" size=${12} /> Undo last change
       </button>

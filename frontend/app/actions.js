@@ -494,9 +494,12 @@ export async function readVaultPage(path) {
   return page;
 }
 
-export async function saveVaultPage(path, content) {
+// `base`: the content this client last saw on disk. When given, the server
+// refuses with 409 if the file changed since (another app, the Keeper).
+export async function saveVaultPage(path, content, base) {
   const id = store.campaign.campaign_id;
-  const page = await apiJson(`/campaigns/${id}/vault/pages/${encodeURI(path)}`, 'PUT', { content });
+  const body = base == null ? { content } : { content, base_content: base };
+  const page = await apiJson(`/campaigns/${id}/vault/pages/${encodeURI(path)}`, 'PUT', body);
   if (page.path && page.path !== path) remapTabs(path, page.path);
   setState({
     currentPage: store.currentPage?.path === path ? page : store.currentPage,

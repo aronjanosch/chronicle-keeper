@@ -800,6 +800,11 @@ pub async fn read_page(
 #[derive(Deserialize)]
 pub struct WriteRequest {
     pub content: String,
+    /// The content the client last loaded or saved. When present, the write
+    /// fails with 409 if the file on disk no longer matches it. Absent: the
+    /// write is unconditional (older clients, deliberate overwrites).
+    #[serde(default)]
+    pub base_content: Option<String>,
 }
 
 pub async fn write_page(
@@ -808,6 +813,12 @@ pub async fn write_page(
     Json(req): Json<WriteRequest>,
 ) -> AppResult<Json<vault::Page>> {
     let root = vault_root(&state, &campaign_id)?;
+    // Checked before history is recorded, so a rejected write leaves no trace.
+    // Not a lock: an external edit landing between check and write still wins
+    // the race, but the window is a few syscalls instead of a whole session.
+    if let Some(base) = &req.base_content {
+        vault::ensure_unchanged(&root, &page, base)?;
+    }
     if let Ok((world_root, _)) = world_cfg(&state, &campaign_id) {
         let _ = history::record(&world_root, &root, &page, "user");
     }

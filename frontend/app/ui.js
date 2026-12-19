@@ -1,6 +1,7 @@
 // Shared atoms ported from the design's atoms.jsx + a few form/primitive helpers.
 import { html, useState, useEffect, useLayoutEffect, useRef, useCallback } from '../vendor/htm-preact-standalone.mjs';
 import { marked } from '../vendor/marked.esm.js';
+import { sanitizeHtml } from './sanitize.js';
 import { navigate, store, apiBlob, apiFetch, openInNewTab, openModal } from './core.js';
 
 // ── Icon — monoline 16-grid SVGs ──────────────────────────────────
@@ -553,6 +554,7 @@ export function Markdown({ text, codex }) {
   let out = mdToHtml(text || '');
   const hasCodex = Array.isArray(codex) && codex.length;
   if (hasCodex) out = linkifyCodex(out, codex);
+  out = sanitizeHtml(out);
   const onClick = hasCodex ? (e) => {
     const a = e.target && e.target.closest && e.target.closest('.ck-codex-link');
     if (a && a.dataset.page) { e.preventDefault(); navigate('page', { page: a.dataset.page }); }
@@ -736,13 +738,15 @@ export function resolveWikilinks(htmlStr, pages) {
   return tokens.join('');
 }
 
+// Both renderers return sanitized HTML: page text and Keeper/LLM output are
+// untrusted, and marked passes raw HTML through.
 export function renderPageHtml(text, pages) {
-  return resolveWikilinks(markHighlights(ckPostprocess(marked.parse(stripFrontmatter(text), { gfm: true }))), pages);
+  return sanitizeHtml(resolveWikilinks(markHighlights(ckPostprocess(marked.parse(stripFrontmatter(text), { gfm: true }))), pages));
 }
 
 // Render a single markdown block (no frontmatter); used by the live-preview editor.
 export function renderBlockHtml(text, pages) {
-  return resolveWikilinks(markHighlights(ckPostprocess(marked.parse(text || '', { gfm: true }))), pages);
+  return sanitizeHtml(resolveWikilinks(markHighlights(ckPostprocess(marked.parse(text || '', { gfm: true }))), pages));
 }
 
 // Click handler shared by reading view + live preview: navigate resolved wikilinks

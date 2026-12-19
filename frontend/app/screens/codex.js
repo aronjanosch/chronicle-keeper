@@ -11,6 +11,7 @@ import { openCampaign,
   searchVault, loadVaultTags, loadVaultDiagnostics, sniffVault, importVaultFolder, enhanceVaultPages, watchVault,
   bulkVault, saveTemplate, togglePin, loadPrefs, folderIcons } from '../actions.js';
 import { kindForFolder } from '../folderKinds.js';
+import { sanitizeHtml } from '../sanitize.js';
 import { folderGlyph } from '../folderIcons.js';
 import { openLightbox, isImagePath } from '../lightbox.js';
 import { PinnedRecent, startPageDrag } from '../pinnedPanel.js';
@@ -356,6 +357,7 @@ function VaultPanel({ campaign, tree, active, onOpen, act }) {
   const [renPath, setRenPath] = useState(null);
   const [tplOpen, setTplOpen] = useState(false);
   const ftsTimer = useRef(null);
+  const ftsSeq = useRef(0);
   // Inline rename (file-browser style) replaces the modal inside the tree.
   const ren = {
     path: renPath,
@@ -406,9 +408,16 @@ function VaultPanel({ campaign, tree, active, onOpen, act }) {
   // Full-text hits (body matches) layered under the instant name matches.
   useEffect(() => {
     if (ftsTimer.current) clearTimeout(ftsTimer.current);
+    const seq = ++ftsSeq.current;
     if (query.length < 2) { setFtsHits([]); return; }
     ftsTimer.current = setTimeout(() => {
-      searchVault(query).then((hits) => setFtsHits(hits || [])).catch(() => setFtsHits([]));
+      searchVault(query)
+        .then((hits) => { if (seq === ftsSeq.current) setFtsHits(hits || []); })
+        .catch((e) => {
+          if (seq !== ftsSeq.current) return;
+          setFtsHits([]);
+          setOp(`Search failed: ${e?.message || e}`, 'err');
+        });
     }, 250);
     return () => { if (ftsTimer.current) clearTimeout(ftsTimer.current); };
   }, [query]);
@@ -461,7 +470,7 @@ function VaultPanel({ campaign, tree, active, onOpen, act }) {
                 style=${{ padding: '4px 12px 4px 27px', cursor: 'pointer', borderRadius: 5 }}>
                 <div style=${{ fontSize: 12.5, color: 'var(--ink-soft)', fontWeight: 500 }}>${h.title}</div>
                 <div style=${{ fontSize: 11, color: 'var(--ink-faint)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
-                  dangerouslySetInnerHTML=${{ __html: h.snippet }} />
+                  dangerouslySetInnerHTML=${{ __html: sanitizeHtml(h.snippet) }} />
               </div>`)}
             </div>`}
             ${matches.length === 0 && bodyHits.length === 0 && html`<div style=${{ fontSize: 12, color: 'var(--ink-faint)', fontStyle: 'italic', padding: '6px 12px' }}>No matches.</div>`}

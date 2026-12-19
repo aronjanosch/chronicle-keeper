@@ -56,6 +56,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/next-session-number", get(campaigns::next_session_number))
         .route("/campaigns/:id/recap", post(campaigns::generate_recap))
+        .route("/campaigns/:id/prologue", put(campaigns::set_prologue))
         .route("/campaigns/:id/export-world", post(campaigns::export_world))
         // campaign tag vocabulary (tag manager)
         .route("/campaigns/:id/tags", get(campaigns::list_tags))
@@ -301,7 +302,10 @@ pub fn router(state: AppState) -> Router {
             "/sessions/:id/transcripts/:aid",
             delete(artifacts::delete_transcript),
         )
-        .route("/sessions/:id/summaries", get(artifacts::list_summaries))
+        .route(
+            "/sessions/:id/summaries",
+            get(artifacts::list_summaries).post(artifacts::create_summary),
+        )
         .route(
             "/sessions/:id/summaries/:aid/content",
             get(artifacts::summary_content),

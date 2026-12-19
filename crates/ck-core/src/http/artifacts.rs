@@ -80,3 +80,16 @@ pub async fn update_summary(
     let info = s.with_db(|conn| artifacts::update_summary(conn, &id, content))?;
     Ok(Json(info))
 }
+
+pub async fn create_summary(
+    State(s): State<AppState>,
+    AxPath(id): AxPath<String>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<ArtifactInfo>> {
+    let content = body
+        .get("content")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::BadRequest("missing content".into()))?;
+    let info = s.with_db(|conn| artifacts::create_manual_summary(conn, &id, content))?;
+    Ok(Json(info))
+}

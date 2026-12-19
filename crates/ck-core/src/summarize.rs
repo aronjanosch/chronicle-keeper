@@ -303,16 +303,21 @@ pub async fn generate_recap(
     })?;
     let (campaign, blocks, resolved, world_ctx) = prep;
 
-    if blocks.is_empty() {
+    if blocks.is_empty() && campaign.prologue.trim().is_empty() {
         return Err(AppError::BadRequest(
-            "No session summaries yet — summarize at least one session before building a recap."
+            "Nothing to recap yet — summarize a session or write what happened so far first."
                 .into(),
         ));
     }
     let sessions_used = blocks.len();
     let sessions_block = blocks.join("\n\n");
     let prompt = crate::agent::context::apply_world_context(
-        &build_recap_prompt(&campaign.name, &sessions_block, &campaign.default_language),
+        &build_recap_prompt(
+            &campaign.name,
+            &campaign.prologue,
+            &sessions_block,
+            &campaign.default_language,
+        ),
         &world_ctx,
     );
 

@@ -191,7 +191,7 @@ pub fn read_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "read_recap".into(),
-            description: "Read the world's \"story so far\" recap, if one has been generated.".into(),
+            description: "Read the world's \"story so far\": the hand-written prologue (events before the first recorded session) and the generated recap, whichever exist.".into(),
             schema: obj(json!({}), &[]),
         },
         ToolDef {
@@ -1845,11 +1845,21 @@ pub fn dispatch(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<String, S
                 .join("\n"))
         }
         "read_recap" => {
-            let (body, _) = crate::world_config::read_recap(ctx.world_root);
-            if body.trim().is_empty() {
-                Err("No recap has been generated yet.".into())
+            let prologue = crate::world_config::read_prologue(ctx.world_root);
+            let (recap, _) = crate::world_config::read_recap(ctx.world_root);
+            let mut parts = Vec::new();
+            if !prologue.is_empty() {
+                parts.push(format!(
+                    "## Prologue (before the recorded sessions)\n{prologue}"
+                ));
+            }
+            if !recap.trim().is_empty() {
+                parts.push(format!("## Recap\n{}", recap.trim()));
+            }
+            if parts.is_empty() {
+                Err("No prologue or recap exists yet.".into())
             } else {
-                Ok(crate::gm::annotate(&body))
+                Ok(crate::gm::annotate(&parts.join("\n\n")))
             }
         }
         "create_page" => {

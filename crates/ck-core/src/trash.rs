@@ -71,8 +71,9 @@ fn count_pages_under(path: &Path) -> usize {
 }
 
 /// Move pages/folders (`(rel, is_folder)`) into one new trash group.
-/// Returns the group id. All-or-nothing is not guaranteed — already-moved
-/// items stay in the trash if a later one fails (restorable either way).
+/// Returns the group id. Every item is validated before anything moves; if a
+/// move still fails midway, the items already moved are recorded in the
+/// group's meta (restorable) before the error is returned.
 pub fn trash_paths(
     world_root: &Path,
     vault_root: &Path,
@@ -81,6 +82,26 @@ pub fn trash_paths(
     if items.is_empty() {
         return Err(AppError::BadRequest("nothing to delete".into()));
     }
+    // Validate up front (and drop duplicates) so a bad entry can't leave a
+    // half-moved group behind.
+    let mut planned: Vec<(&String, bool, PathBuf)> = Vec::new();
+    for (rel, is_folder) in items {
+        let rel_path = safe_rel(rel)?;
+        if planned.iter().any(|(_, _, p)| *p == rel_path) {
+            continue;
+        }
+        let src = vault_root.join(&rel_path);
+        let ok = if *is_folder {
+            src.is_dir()
+        } else {
+            src.is_file()
+        };
+        if !ok {
+            return Err(AppError::NotFound(format!("Not found: {rel}")));
+        }
+        planned.push((rel, *is_folder, rel_path));
+    }
+
     let dir = trash_dir(world_root);
     let mut id = format!("{}", now_secs() * 1000);
     let mut n = 1;
@@ -92,26 +113,24 @@ pub fn trash_paths(
     std::fs::create_dir_all(&files).map_err(io_err("create trash group"))?;
 
     let mut meta_items = Vec::new();
-    for (rel, is_folder) in items {
-        let rel_path = safe_rel(rel)?;
+    let mut failure = None;
+    for (rel, is_folder, rel_path) in planned {
         let src = vault_root.join(&rel_path);
-        let ok = if *is_folder {
-            src.is_dir()
-        } else {
-            src.is_file()
-        };
-        if !ok {
-            return Err(AppError::NotFound(format!("Not found: {rel}")));
-        }
         let pages = count_pages_under(&src);
         let dst = files.join(&rel_path);
-        if let Some(parent) = dst.parent() {
-            std::fs::create_dir_all(parent).map_err(io_err("create trash dir"))?;
+        let moved = dst
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|_| std::fs::rename(&src, &dst));
+        if let Err(e) = moved {
+            failure = Some(AppError::Internal(anyhow::anyhow!(
+                "move {rel} to trash: {e}"
+            )));
+            break;
         }
-        std::fs::rename(&src, &dst).map_err(io_err("move to trash"))?;
         meta_items.push(TrashItem {
             rel: rel.clone(),
-            kind: if *is_folder {
+            kind: if is_folder {
                 "folder".into()
             } else if rel.ends_with(".md") {
                 "page".into()
@@ -121,6 +140,10 @@ pub fn trash_paths(
             pages,
         });
     }
+    if meta_items.is_empty() {
+        let _ = std::fs::remove_dir_all(dir.join(&id));
+        return Err(failure.unwrap_or_else(|| AppError::BadRequest("nothing to delete".into())));
+    }
     let meta = TrashGroup {
         id: id.clone(),
         deleted_at: now_secs(),
@@ -129,7 +152,10 @@ pub fn trash_paths(
     let json = serde_json::to_string(&meta)
         .map_err(|e| AppError::Internal(anyhow::anyhow!("serialize trash meta: {e}")))?;
     std::fs::write(dir.join(&id).join("meta.json"), json).map_err(io_err("write trash meta"))?;
-    Ok(id)
+    match failure {
+        Some(e) => Err(e),
+        None => Ok(id),
+    }
 }
 
 fn read_group(dir: &Path) -> Option<TrashGroup> {
@@ -254,12 +280,19 @@ pub fn prune(world_root: &Path, days: u64) {
         if !p.is_dir() {
             continue;
         }
-        match read_group(&p) {
-            Some(g) if g.deleted_at >= cutoff => {}
-            // Expired or unreadable meta — either way the group is dead weight.
-            _ => {
-                let _ = std::fs::remove_dir_all(&p);
-            }
+        let expired = match read_group(&p) {
+            Some(g) => g.deleted_at < cutoff,
+            // No readable meta: possibly a group still being written, or one a
+            // crash left behind. Only its age says it's dead weight — deleting
+            // it on sight would destroy pages that were just moved here.
+            None => std::fs::metadata(&p)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .is_some_and(|d| d.as_secs() < cutoff),
+        };
+        if expired {
+            let _ = std::fs::remove_dir_all(&p);
         }
     }
 }
@@ -274,6 +307,46 @@ mod tests {
         let vault = root.join("Codex");
         std::fs::create_dir_all(&vault).unwrap();
         (root, vault)
+    }
+
+    #[test]
+    fn bad_entry_moves_nothing_and_duplicates_are_folded() {
+        let (root, vault) = tmp("partial");
+        std::fs::write(vault.join("A.md"), "a").unwrap();
+        // A missing second entry must fail before A.md is touched.
+        let err = trash_paths(
+            &root,
+            &vault,
+            &[("A.md".into(), false), ("Gone.md".into(), false)],
+        );
+        assert!(err.is_err());
+        assert!(
+            vault.join("A.md").is_file(),
+            "nothing may move on a bad batch"
+        );
+        // The same page twice is one item, not a "Not found" after the first move.
+        let id = trash_paths(
+            &root,
+            &vault,
+            &[("A.md".into(), false), ("A.md".into(), false)],
+        )
+        .unwrap();
+        let groups = list(&root);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].id, id);
+        assert_eq!(groups[0].items.len(), 1);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn fresh_group_without_meta_survives_prune() {
+        let (root, _vault) = tmp("nometa");
+        let group = trash_dir(&root).join("123").join("files");
+        std::fs::create_dir_all(&group).unwrap();
+        std::fs::write(group.join("Page.md"), "x").unwrap();
+        prune(&root, 30);
+        assert!(group.join("Page.md").is_file());
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

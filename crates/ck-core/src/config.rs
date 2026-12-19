@@ -19,7 +19,9 @@ fn default_config() -> Vec<(&'static str, String)> {
         ("transcription_provider", "auto".into()),
         ("summary_provider", "ollama".into()),
         ("ollama_base_url", "http://localhost:11434".into()),
-        ("ollama_model", "llama3.2".into()),
+        // Legacy key, not read for model resolution (the provider registry and
+        // the saved provider key decide); kept in step with the registry default.
+        ("ollama_model", "gemma4:e2b".into()),
         ("ollama_timeout_seconds", "600".into()),
         // Ollama defaults num_ctx to 2048 and silently truncates longer prompts;
         // we auto-size the window per request and clamp it to this VRAM ceiling.
@@ -119,7 +121,8 @@ pub struct ConfigResponse {
     pub transcription_accelerator: String,
     pub transcription_model: String,
     pub transcription_cloud_model: String,
-    /// Hard cap (seconds) on a single transcription run before it's aborted.
+    /// Stall watchdog (seconds): a transcription is cancelled only after this
+    /// long without progress — not a wall-clock cap.
     pub transcription_timeout_seconds: i64,
     pub has_litellm_key: bool,
     pub keeper_tools_web: bool,
@@ -246,8 +249,9 @@ pub fn to_response(map: &HashMap<String, String>) -> ConfigResponse {
         transcription_provider: pref,
         transcription_accelerator: {
             let a = get_str(map, "transcription_accelerator");
+            // Empty behaves like "auto" in resolve_accelerator; report it that way.
             if a.is_empty() {
-                "cpu".into()
+                "auto".into()
             } else {
                 a
             }

@@ -70,11 +70,17 @@ pub(crate) fn session_dirs(world_root: &Path) -> Vec<PathBuf> {
 }
 
 /// session.toml of a dir; tolerates a missing file (bare upload before any write).
-fn toml_of(dir: &Path) -> SessionToml {
-    session_files::read_session_toml(dir)
-        .ok()
-        .flatten()
-        .unwrap_or_default()
+/// `None` when the file exists but can't be read or parsed: the caller skips the
+/// session, because treating it as empty would let `ensure_id` overwrite the
+/// user's (hand-edited, truth) file with a blank one.
+fn toml_of(dir: &Path) -> Option<SessionToml> {
+    match session_files::read_session_toml(dir) {
+        Ok(st) => Some(st.unwrap_or_default()),
+        Err(e) => {
+            tracing::warn!("skipping session {}: {e}", dir.display());
+            None
+        }
+    }
 }
 
 /// Back-fill a missing `id` (pre-Phase-2 session.toml) so the session is addressable.
@@ -83,6 +89,31 @@ fn ensure_id(dir: &Path, st: &mut SessionToml) {
         st.id = Some(Uuid::new_v4().to_string());
         let _ = session_files::write_session_toml_file(dir, st);
     }
+}
+
+/// Every readable session of a world, in session-number order, each with an
+/// id. A folder copied in the file manager carries its original's id; the
+/// later copy gets a fresh one so the two never resolve to the same session
+/// (opening or deleting the copy used to act on the original).
+fn world_sessions(world_root: &Path) -> Vec<(PathBuf, SessionToml)> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for dir in session_dirs(world_root) {
+        let Some(mut st) = toml_of(&dir) else {
+            continue;
+        };
+        ensure_id(&dir, &mut st);
+        if let Some(id) = st.id.clone() {
+            if !seen.insert(id) {
+                let fresh = Uuid::new_v4().to_string();
+                st.id = Some(fresh.clone());
+                let _ = session_files::write_session_toml_file(&dir, &st);
+                seen.insert(fresh);
+            }
+        }
+        out.push((dir, st));
+    }
+    out
 }
 
 pub(crate) fn locate(conn: &Connection, session_id: &str) -> AppResult<Option<SessionLoc>> {
@@ -96,7 +127,9 @@ pub(crate) fn locate(conn: &Connection, session_id: &str) -> AppResult<Option<Se
     // Bare uploads: dir name == session id.
     let bare = output_root(conn)?.join("_sessions").join(session_id);
     if bare.is_dir() {
-        let mut st = toml_of(&bare);
+        let Some(mut st) = toml_of(&bare) else {
+            return Ok(None);
+        };
         if st.id.is_none() {
             st.id = Some(session_id.to_string());
             let _ = session_files::write_session_toml_file(&bare, &st);
@@ -108,9 +141,7 @@ pub(crate) fn locate(conn: &Connection, session_id: &str) -> AppResult<Option<Se
         }));
     }
     for (root, cfg) in campaigns::worlds(conn)? {
-        for dir in session_dirs(&root) {
-            let mut st = toml_of(&dir);
-            ensure_id(&dir, &mut st);
+        for (dir, st) in world_sessions(&root) {
             if st.id.as_deref() == Some(session_id) {
                 return Ok(Some(SessionLoc {
                     dir,
@@ -258,13 +289,9 @@ pub fn list_campaign_sessions(
     let Some(root) = campaigns::world_root_for_id(conn, campaign_id)? else {
         return Ok(Vec::new());
     };
-    let mut out: Vec<CampaignSessionInfo> = session_dirs(&root)
+    let mut out: Vec<CampaignSessionInfo> = world_sessions(&root)
         .iter()
-        .map(|dir| {
-            let mut st = toml_of(dir);
-            ensure_id(dir, &mut st);
-            campaign_session_info(dir, &st)
-        })
+        .map(|(dir, st)| campaign_session_info(dir, st))
         .collect();
     out.sort_by_key(|s| std::cmp::Reverse(s.session_number));
     Ok(out)
@@ -281,12 +308,10 @@ pub fn world_dated_session_rows(
         return Ok(Vec::new());
     };
     let mut out = Vec::new();
-    for dir in session_dirs(&root) {
-        let mut st = toml_of(&dir);
+    for (_, st) in world_sessions(&root) {
         let Some(wd) = st.world_date.clone().filter(|s| !s.trim().is_empty()) else {
             continue;
         };
-        ensure_id(&dir, &mut st);
         let title = st
             .title
             .clone()
@@ -316,9 +341,7 @@ pub fn list_sessions(conn: &Connection) -> AppResult<Vec<SessionInfo>> {
         });
     };
     for (root, _) in campaigns::worlds(conn)? {
-        for dir in session_dirs(&root) {
-            let mut st = toml_of(&dir);
-            ensure_id(&dir, &mut st);
+        for (dir, st) in world_sessions(&root) {
             push(&dir, &st);
         }
     }
@@ -326,10 +349,15 @@ pub fn list_sessions(conn: &Connection) -> AppResult<Vec<SessionInfo>> {
     if let Ok(entries) = std::fs::read_dir(output_root(conn)?.join("_sessions")) {
         for entry in entries.flatten() {
             let dir = entry.path();
-            if !dir.is_dir() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            // Upload staging dirs (`<id>.upload.tmp`, left behind by a crash)
+            // and hidden dirs are not sessions.
+            if !dir.is_dir() || name.starts_with('.') || name.ends_with(".upload.tmp") {
                 continue;
             }
-            let mut st = toml_of(&dir);
+            let Some(mut st) = toml_of(&dir) else {
+                continue;
+            };
             if st.id.is_none() {
                 st.id = Some(entry.file_name().to_string_lossy().to_string());
             }
@@ -451,6 +479,14 @@ pub fn create_campaign_session(
     Ok(campaign_session_info(&dir, &st))
 }
 
+fn is_safe_session_id(sid: &str) -> bool {
+    !sid.is_empty()
+        && sid.len() <= 128
+        && sid
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 /// Resolve the session dir for an upload, creating a bare (campaign-less)
 /// session folder if the id is unknown. Returns `(session_id, session_path)`.
 pub fn resolve_for_upload(
@@ -462,9 +498,13 @@ pub fn resolve_for_upload(
             return Ok((sid.to_string(), loc.dir));
         }
     }
-    let sid = session_id
-        .map(str::to_string)
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    // The id becomes a directory name; only accept plain ids so a crafted one
+    // (`..`, `a/../../x`) can't place the upload outside `_sessions/`.
+    let sid = match session_id {
+        Some(sid) if is_safe_session_id(sid) => sid.to_string(),
+        Some(_) => return Err(AppError::BadRequest("Invalid session id.".into())),
+        None => Uuid::new_v4().to_string(),
+    };
     let dir = output_root(conn)?.join("_sessions").join(&sid);
     std::fs::create_dir_all(&dir)
         .map_err(|e| AppError::Internal(anyhow::anyhow!("create session dir: {e}")))?;
@@ -620,5 +660,64 @@ mod tests {
             .collect();
         assert_eq!(names, vec!["001", "002", "999", "1000", "notes"]);
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn copied_session_folder_gets_its_own_id() {
+        let root = std::env::temp_dir().join(format!("ck-dupid-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        for n in ["003", "004"] {
+            let d = root.join("Sessions").join(n);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(
+                session_files::session_toml_path(&d),
+                "id = \"same\"\ntitle = \"Heist\"\n",
+            )
+            .unwrap();
+        }
+        let ids: Vec<String> = world_sessions(&root)
+            .into_iter()
+            .map(|(_, st)| st.id.unwrap())
+            .collect();
+        assert_eq!(ids[0], "same", "the lower-numbered original keeps its id");
+        assert_ne!(ids[1], "same");
+        // The new id is persisted, and the rest of the file survives.
+        let again: Vec<String> = world_sessions(&root)
+            .into_iter()
+            .map(|(_, st)| st.id.unwrap())
+            .collect();
+        assert_eq!(ids, again);
+        let copy =
+            std::fs::read_to_string(session_files::session_toml_path(&root.join("Sessions/004")))
+                .unwrap();
+        assert!(copy.contains("Heist"));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn upload_ids_must_be_plain() {
+        assert!(is_safe_session_id("e460909f-baa2-4a4a-ba12-382d194f1694"));
+        assert!(is_safe_session_id("draft_7"));
+        for bad in ["", ".", "..", "../x", "a/b", "a\\b", "x.upload.tmp"] {
+            assert!(!is_safe_session_id(bad), "{bad:?} must be rejected");
+        }
+    }
+
+    #[test]
+    fn corrupt_session_toml_is_skipped_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("ck-corrupt-toml-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let broken = "number = 4\ntitle = \"The heist\n"; // stray quote
+        std::fs::write(session_files::session_toml_path(&dir), broken).unwrap();
+        assert!(toml_of(&dir).is_none());
+        assert_eq!(
+            std::fs::read_to_string(session_files::session_toml_path(&dir)).unwrap(),
+            broken
+        );
+        // A missing file is still a valid, empty session.
+        std::fs::remove_file(session_files::session_toml_path(&dir)).unwrap();
+        assert!(toml_of(&dir).is_some());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -22,7 +22,7 @@ pub(super) fn vault_root(state: &AppState, campaign_id: &str) -> AppResult<PathB
     match path {
         Some(p) => Ok(PathBuf::from(p)),
         None => Err(AppError::BadRequest(
-            "This campaign has no vault folder attached".into(),
+            "This campaign has no Codex folder attached".into(),
         )),
     }
 }
@@ -214,6 +214,13 @@ pub async fn move_entry(
 ) -> AppResult<Json<Value>> {
     let root = vault_root(&state, &campaign_id)?;
     let (world_root, _) = world_cfg(&state, &campaign_id)?;
+    // A page renamed without its extension would silently stop being a page
+    // (gone from the tree and index, links left dangling).
+    if req.from.ends_with(".md") != req.to.ends_with(".md") {
+        return Err(AppError::BadRequest(
+            "A page must keep the .md extension.".into(),
+        ));
+    }
     if req.from.ends_with(".md") && req.to.ends_with(".md") {
         move_page_cascade(&state, &root, &world_root, &req.from, &req.to)?;
     } else if vault::is_asset(std::path::Path::new(&req.from)) {
@@ -800,6 +807,11 @@ pub async fn read_page(
 #[derive(Deserialize)]
 pub struct WriteRequest {
     pub content: String,
+    /// The content the client last loaded or saved. When present, the write
+    /// fails with 409 if the file on disk no longer matches it. Absent: the
+    /// write is unconditional (older clients, deliberate overwrites).
+    #[serde(default)]
+    pub base_content: Option<String>,
 }
 
 pub async fn write_page(
@@ -808,6 +820,12 @@ pub async fn write_page(
     Json(req): Json<WriteRequest>,
 ) -> AppResult<Json<vault::Page>> {
     let root = vault_root(&state, &campaign_id)?;
+    // Checked before history is recorded, so a rejected write leaves no trace.
+    // Not a lock: an external edit landing between check and write still wins
+    // the race, but the window is a few syscalls instead of a whole session.
+    if let Some(base) = &req.base_content {
+        vault::ensure_unchanged(&root, &page, base)?;
+    }
     if let Ok((world_root, _)) = world_cfg(&state, &campaign_id) {
         let _ = history::record(&world_root, &root, &page, "user");
     }
@@ -1054,11 +1072,20 @@ pub async fn enhance_pages(
                 }
             };
             let batch_results = parse_batch_response(&raw, &titles, folder_kind);
-            for ((rel, _, content), result) in chunk.iter().zip(batch_results) {
+            for ((rel, _, _), result) in chunk.iter().zip(batch_results) {
                 let outcome =
                     result.or_else(|| folder_kind.map(|k| (k.to_string(), String::new())));
                 if let Some((kind, summary)) = outcome {
-                    let updated = vault::set_frontmatter_fields(content, &kind, &summary);
+                    // The LLM call can take minutes: apply the fields to the page as
+                    // it is *now*, so edits made meanwhile aren't reverted. A page
+                    // that was moved away or already filled in is left alone.
+                    let Ok(current) = std::fs::read_to_string(root.join(rel)) else {
+                        continue;
+                    };
+                    if !vault::needs_frontmatter_enhance(&current) {
+                        continue;
+                    }
+                    let updated = vault::set_frontmatter_fields(&current, &kind, &summary);
                     if let Some(wr) = &world_root {
                         let _ = history::record(wr, &root, rel, "keeper");
                     }

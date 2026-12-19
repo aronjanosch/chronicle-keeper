@@ -108,6 +108,34 @@ pub async fn create_session(
     })
 }
 
+#[derive(Debug, Deserialize)]
+pub struct PrologueRequest {
+    #[serde(default)]
+    pub text: String,
+}
+
+/// The prologue goes into the recap prompt verbatim; past this size it would
+/// overrun most models' context, so ask for a condensed version instead.
+const MAX_PROLOGUE_BYTES: usize = 200 * 1024;
+
+/// Save (or clear, with empty text) the hand-written "before Chronicle Keeper" prologue.
+pub async fn set_prologue(
+    State(state): State<AppState>,
+    Path(campaign_id): Path<String>,
+    Json(req): Json<PrologueRequest>,
+) -> AppResult<Json<Value>> {
+    if req.text.len() > MAX_PROLOGUE_BYTES {
+        return Err(AppError::BadRequest(format!(
+            "That is too long for the story so far ({} KB; max {} KB). Keep the narrative here \
+             and bring the rest in with Codex → Import notes with AI.",
+            req.text.len() / 1024,
+            MAX_PROLOGUE_BYTES / 1024,
+        )));
+    }
+    state.with_db(|conn| campaigns::set_prologue(conn, &campaign_id, &req.text))?;
+    Ok(Json(json!({ "status": "ok", "prologue": req.text.trim() })))
+}
+
 /// Generate (or regenerate) the campaign "story so far" recap. Synchronous —
 /// one LLM call over the existing session summaries — then stored on the campaign.
 pub async fn generate_recap(

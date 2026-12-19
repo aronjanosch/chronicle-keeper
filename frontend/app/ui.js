@@ -1,6 +1,7 @@
 // Shared atoms ported from the design's atoms.jsx + a few form/primitive helpers.
 import { html, useState, useEffect, useLayoutEffect, useRef, useCallback } from '../vendor/htm-preact-standalone.mjs';
 import { marked } from '../vendor/marked.esm.js';
+import { sanitizeHtml } from './sanitize.js';
 import { navigate, store, apiBlob, apiFetch, openInNewTab, openModal } from './core.js';
 
 // ── Icon — monoline 16-grid SVGs ──────────────────────────────────
@@ -19,6 +20,7 @@ const PATHS = {
   gem:      'm8 2 4 3-4 9-4-9 4-3ZM4 5h8M8 2v3M6 5l2 9M10 5l-2 9',
   cog:      null,
   plus:     'M8 3v10M3 8h10',
+  minus:    'M3 8h10',
   check:    'm3 8 3 3 7-7',
   'chev-r': 'm6 3 5 5-5 5',
   'chev-l': 'm10 3-5 5 5 5',
@@ -440,6 +442,24 @@ const fieldBox = {
   width: '100%', background: 'var(--surface-raised)', border: '1px solid var(--rule)',
   borderRadius: 4, padding: '7px 10px', fontSize: 13, color: 'var(--ink)', fontFamily: 'inherit',
 };
+// External link that opens in the system browser under Tauri (the webview
+// would otherwise navigate away from the app) and in a new tab elsewhere.
+export function ExternalLink({ href, children }) {
+  function open(e) {
+    const opener = window.__TAURI__?.opener;
+    if (opener?.openUrl) { e.preventDefault(); opener.openUrl(href); }
+  }
+  return html`<a href=${href} target="_blank" rel="noopener" onClick=${open} style=${{ color: 'var(--burgundy-700)' }}>${children}</a>`;
+}
+
+// First-run guidance shown wherever Ollama turns out to be unreachable.
+export function OllamaHelp({ model }) {
+  return html`<div style=${{ padding: '10px 12px', background: 'var(--paper)', border: '1px solid var(--rule-soft)', borderRadius: 6, fontSize: 12.5, color: 'var(--ink-soft)', lineHeight: 1.5 }}>
+    Ollama runs AI models on this computer. Install it from <${ExternalLink} href="https://ollama.com">ollama.com</${ExternalLink}> and start it,
+    then pull the default model${model ? html` (<code>${model}</code>)` : ''}. Or use a cloud provider with an API key.
+  </div>`;
+}
+
 export function Field({ label, hint, children }) {
   return html`<div style=${{ display: 'flex', flexDirection: 'column', gap: 4 }}>
     ${label && html`<label style=${{ fontSize: 12, fontWeight: 500, color: 'var(--ink-soft)' }}>${label}</label>`}
@@ -453,9 +473,11 @@ export function Input({ value, onInput, placeholder, type = 'text', mono, style 
     style=${{ ...fieldBox, fontFamily: mono ? 'var(--font-mono)' : 'inherit', ...style }} ...${rest} />`;
 }
 export function Textarea({ value, onInput, placeholder, rows = 4, style = {} }) {
-  return html`<textarea rows=${rows} placeholder=${placeholder}
+  // `value` as a prop, not as children: children only seed the default value,
+  // so text set programmatically after the user typed (e.g. a loaded file) never showed.
+  return html`<textarea rows=${rows} placeholder=${placeholder} value=${value ?? ''}
     onInput=${(e) => onInput && onInput(e.target.value)}
-    style=${{ ...fieldBox, resize: 'vertical', lineHeight: 1.45, ...style }}>${value ?? ''}</textarea>`;
+    style=${{ ...fieldBox, resize: 'vertical', lineHeight: 1.45, ...style }}></textarea>`;
 }
 export function Select({ value, onChange, options, style = {} }) {
   // options: [{value,label}]
@@ -533,6 +555,7 @@ export function Markdown({ text, codex }) {
   let out = mdToHtml(text || '');
   const hasCodex = Array.isArray(codex) && codex.length;
   if (hasCodex) out = linkifyCodex(out, codex);
+  out = sanitizeHtml(out);
   const onClick = hasCodex ? (e) => {
     const a = e.target && e.target.closest && e.target.closest('.ck-codex-link');
     if (a && a.dataset.page) { e.preventDefault(); navigate('page', { page: a.dataset.page }); }
@@ -716,13 +739,15 @@ export function resolveWikilinks(htmlStr, pages) {
   return tokens.join('');
 }
 
+// Both renderers return sanitized HTML: page text and Keeper/LLM output are
+// untrusted, and marked passes raw HTML through.
 export function renderPageHtml(text, pages) {
-  return resolveWikilinks(markHighlights(ckPostprocess(marked.parse(stripFrontmatter(text), { gfm: true }))), pages);
+  return sanitizeHtml(resolveWikilinks(markHighlights(ckPostprocess(marked.parse(stripFrontmatter(text), { gfm: true }))), pages));
 }
 
 // Render a single markdown block (no frontmatter); used by the live-preview editor.
 export function renderBlockHtml(text, pages) {
-  return resolveWikilinks(markHighlights(ckPostprocess(marked.parse(text || '', { gfm: true }))), pages);
+  return sanitizeHtml(resolveWikilinks(markHighlights(ckPostprocess(marked.parse(text || '', { gfm: true }))), pages));
 }
 
 // Click handler shared by reading view + live preview: navigate resolved wikilinks

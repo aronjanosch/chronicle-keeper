@@ -36,11 +36,13 @@ function Check({ checked, onChange, children, disabled }) {
 
 // ── Export ────────────────────────────────────────────────────────
 export function ExportPackModal() {
-  const topFolders = (store.vaultFolders || []).map((f) => f.path).filter((p) => p && !p.includes('/')).sort();
+  const topFolders = (store.vaultFolders || []).filter((p) => p && !p.includes('/')).sort();
   const [name, setName] = useState(store.campaign?.name || '');
   const [description, setDescription] = useState('');
   const [picked, setPicked] = useState(() => new Set(topFolders));
   const [atlas, setAtlas] = useState(true);
+  // On by default: packs are for sharing, and a player must not get the GM's secrets.
+  const [leaveOutGm, setLeaveOutGm] = useState(true);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
   const [err, setErr] = useState(null);
@@ -51,7 +53,7 @@ export function ExportPackModal() {
   async function run() {
     setBusy(true); setErr(null);
     try {
-      const body = { name: name.trim(), description: description.trim(), include_atlas: atlas };
+      const body = { name: name.trim(), description: description.trim(), include_atlas: atlas, leave_out_gm: leaveOutGm };
       if (topFolders.length && !all) body.folders = [...picked];
       setResult(await apiJson(`/campaigns/${cid()}/packs/export`, 'POST', body));
     } catch (e) { setErr(e.message || 'Export failed'); }
@@ -74,7 +76,8 @@ export function ExportPackModal() {
           ${topFolders.map((f) => html`<${Check} key=${f} checked=${picked.has(f)} onChange=${() => toggle(f)}>${f}</${Check}>`)}
         </div>
       </${Field}>`}
-      <${Check} checked=${atlas} onChange=${() => setAtlas(!atlas)}>Include Atlas maps <span style=${{ fontSize: 11.5, color: 'var(--ink-faint)' }}>(pins keep their page links)</span></${Check}>`}
+      <${Check} checked=${atlas} onChange=${() => setAtlas(!atlas)}>Include Atlas maps <span style=${{ fontSize: 11.5, color: 'var(--ink-faint)' }}>(pins keep their page links)</span></${Check}>
+      <${Check} checked=${leaveOutGm} onChange=${() => setLeaveOutGm(!leaveOutGm)}>Leave out GM-only content <span style=${{ fontSize: 11.5, color: 'var(--ink-faint)' }}>(GM-only pages, fields and secret callouts — keep on when sharing with players)</span></${Check}>`}
     ${result && html`<div>
       <div style=${{ fontSize: 13, marginBottom: 4 }}>Packed ${result.files} files as “${result.name}”.</div>
       <div style=${{ fontSize: 12, fontFamily: 'var(--font-mono)', color: 'var(--ink-soft)', wordBreak: 'break-all' }}>${result.path}</div>
@@ -137,8 +140,10 @@ export function ImportPackModal() {
       let d = nextDest;
       let p = await apiJson(`/campaigns/${cid()}/packs/plan`, 'POST', { pack_path: file.trim(), dest: d ?? dest });
       if (d == null && !dest.trim()) {
-        d = `Imported/${p.pack.name.replace(/[\\/:.]+/g, ' ').trim()}`;
-        p = await apiJson(`/campaigns/${cid()}/packs/plan`, 'POST', { pack_path: file.trim(), dest: d });
+        // A re-import goes where the pack went before (possibly the codex
+        // root, ''); only a first import gets a fresh Imported/<name> folder.
+        d = p.previous_dest ?? `Imported/${p.pack.name.replace(/[\\/:.]+/g, ' ').trim()}`;
+        if (d !== p.dest) p = await apiJson(`/campaigns/${cid()}/packs/plan`, 'POST', { pack_path: file.trim(), dest: d });
         setDest(d);
       }
       setPlan(p);

@@ -63,7 +63,7 @@ notify = "6"
 trash = "5"
 
 # transcription feature (heavy; dropped from the server build)
-sherpa-onnx = { version = "1.13.2", default-features = false, features = ["static"], optional = true }
+sherpa-onnx = { version = "2.0.4", default-features = false, features = ["static"], optional = true }
 symphonia = { version = "0.5", default-features = false, features = [
     # Containers: Craig exports + common single-file recordings (mp3/m4a/wav/ogg).
     "isomp4",

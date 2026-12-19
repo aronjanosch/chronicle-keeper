@@ -1,7 +1,7 @@
 // Overlay forms: campaign editor, session editor, transcribe, export, provider, viewer.
 import { html, useState, useEffect, useRef } from '../vendor/htm-preact-standalone.mjs';
 import { store, closeModal, navigate, setOp, openModal, apiFetch, fmtDateTime, toneFor, initials } from './core.js';
-import { Icon, Btn, Field, Input, Textarea, Select, Spinner, Avatar } from './ui.js';
+import { Icon, Btn, Field, Input, Textarea, Select, Spinner, Avatar, OllamaHelp } from './ui.js';
 import { CommandPalette } from './screens/palette.js';
 import { kindForFolder } from './folderKinds.js';
 import { loadPrep, prepOps } from './prep.js';
@@ -12,8 +12,8 @@ import { FolderIconModal } from './folderIconPicker.js';
 import {
   createCampaign, updateCampaign, saveSessionMetadata, loadSession,
   runExport,
-  loadLlmProviders, saveLlmProvider, testLlmProvider, fetchLlmModels,
-  pullOllamaModel, pollOllamaPull,
+  loadLlmProviders, saveLlmProvider, testLlmProvider,
+  pullOllamaModel, pollOllamaPull, fetchLlmModelList,
   importCodex, commitCodexImport,
   createPromptTemplate, updatePromptTemplate,
   enhanceVaultPages, loadVaultDiagnostics, exportWorld, revealPath,
@@ -122,13 +122,18 @@ function CampaignModal({ edit }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(null);
   const set = (k, v) => setF((s) => ({ ...s, [k]: v }));
+  // Once sessions exist the next number follows the highest one, so the start
+  // number is only editable on a world that has none yet.
+  const noSessions = !!edit && !(store.campaignSessions || []).length;
 
   async function save() {
     if (!f.name.trim()) { setErr('Name is required'); return; }
     setBusy(true); setErr(null);
     const players = f.players.filter((p) => p.player_name.trim() || p.character_name.trim());
     try {
-      if (edit) await updateCampaign({ name: f.name.trim(), system: f.system.trim(), setting: f.setting.trim(), default_language: f.default_language.trim(), gm: f.gm.trim(), gm_pronouns: f.gm_pronouns, players, extra_info: f.extra_info.trim(), image: f.image });
+      const renumber = noSessions && f.start !== '' && Number(f.start) !== edit.next_session_number
+        ? { next_session_number: Number(f.start) } : {};
+      if (edit) await updateCampaign({ name: f.name.trim(), system: f.system.trim(), setting: f.setting.trim(), default_language: f.default_language.trim(), gm: f.gm.trim(), gm_pronouns: f.gm_pronouns, players, extra_info: f.extra_info.trim(), image: f.image, ...renumber });
       else await createCampaign({ ...f, name: f.name.trim(), players });
       closeModal();
     } catch (e) { setErr(e.message); setBusy(false); }
@@ -152,7 +157,7 @@ function CampaignModal({ edit }) {
       </div></${Field}>
       <${Field} label="Default language"><${Input} value=${f.default_language} onInput=${(v) => set('default_language', v)} placeholder="en" mono /></${Field}>
     </div>
-    ${!edit && html`<${Field} label="Start session #" hint="First session number for this world."><${Input} type="number" value=${f.start} onInput=${(v) => set('start', v)} style=${{ width: 120 }} /></${Field}>`}
+    ${(!edit || noSessions) && html`<${Field} label=${edit ? 'Next session #' : 'Start session #'} hint="Joining a campaign that is already running? Use the number of your next session."><${Input} type="number" value=${f.start} onInput=${(v) => set('start', v)} style=${{ width: 120 }} /></${Field}>`}
     <${Field} label="Players" hint="Tick GM for a co-GM or guest GM — their voice counts as narration, not player dialogue."><${PlayerRows} players=${f.players} cid=${edit?.campaign_id} onChange=${(p) => set('players', p)} /></${Field}>
     <${Field} label="Additional information" hint="World frame or special notes."><${Textarea} value=${f.extra_info} onInput=${(v) => set('extra_info', v)} rows=${3} /></${Field}>
   </${ModalShell}>`;
@@ -228,25 +233,36 @@ function ProviderModal({ id }) {
   const [apiBase, setApiBase] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [status, setStatus] = useState(null);
-  const [liveModels, setLiveModels] = useState(null);
+  // Pending "Reset to default": an empty input alone means "keep the saved base".
+  const [resetBase, setResetBase] = useState(false);
+  const [modelList, setModelList] = useState(null); // { models, reachable, error }
   const [pulling, setPulling] = useState(false);
-  const refreshModels = () => fetchLlmModels(id).then((m) => setLiveModels(m));
+  const refreshModels = () => fetchLlmModelList(id).then(setModelList);
   useEffect(() => { if (p) refreshModels(); }, [id]);
   if (!p) { closeModal(); return null; }
+  const liveModels = modelList?.reachable ? modelList.models : null;
   const suggestions = liveModels?.length ? liveModels : (p.models || []);
 
   const trimmed = model.trim();
+  const ollamaDown = p.id === 'ollama' && modelList != null && !modelList.reachable;
   const notPulled = p.id === 'ollama' && liveModels != null && trimmed && !liveModels.includes(trimmed);
 
   async function save() {
     setStatus({ msg: 'Saving…' });
-    try { await saveLlmProvider(id, { api_key: apiKey.trim() || null, api_base: apiBase.trim() || null, default_model: model.trim() || null }); setApiKey(''); setStatus({ msg: 'Saved', ok: true }); }
-    catch (e) { setStatus({ msg: e.message, ok: false }); }
+    const base = apiBase.trim() || (resetBase ? '' : null);
+    try {
+      await saveLlmProvider(id, { api_key: apiKey.trim() || null, api_base: base, default_model: model.trim() || null });
+      setApiKey(''); setApiBase(''); setResetBase(false); setStatus({ msg: 'Saved', ok: true });
+      if (base != null) refreshModels();
+    } catch (e) { setStatus({ msg: e.message, ok: false }); }
   }
   async function test() {
     setStatus({ msg: 'Testing…' });
-    try { const r = await testLlmProvider(id, model.trim()); setStatus({ msg: r.ok ? `OK (${r.latency_ms}ms)` : (r.error || 'Failed'), ok: r.ok }); }
-    catch (e) { setStatus({ msg: e.message, ok: false }); }
+    const base = apiBase.trim() || (resetBase ? p.default_api_base : null);
+    try {
+      const r = await testLlmProvider(id, { model: trimmed, apiKey: apiKey.trim(), apiBase: base });
+      setStatus({ msg: r.ok ? `OK (${r.latency_ms}ms)` : (r.error || 'Failed'), ok: r.ok });
+    } catch (e) { setStatus({ msg: e.message, ok: false }); }
   }
   async function pull() {
     setPulling(true);
@@ -270,8 +286,18 @@ function ProviderModal({ id }) {
         <span>Not pulled yet${KNOWN_MODEL_SIZES[trimmed] ? ` (${KNOWN_MODEL_SIZES[trimmed]})` : ''}.</span>
         <${Btn} kind="ghost" disabled=${pulling} onClick=${pull}>${pulling ? 'Pulling…' : 'Pull now'}</${Btn}>
       </div>`}
+      ${ollamaDown && html`<div style=${{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+        <div style=${{ fontSize: 12.5, color: 'var(--burgundy-700)' }}>Ollama isn't running.</div>
+        <${OllamaHelp} model=${p.default_model} />
+        <div><${Btn} kind="ghost" size="sm" onClick=${refreshModels}>Check again</${Btn}></div>
+      </div>`}
     </${Field}>
-    <${Field} label=${`API base${p.has_custom_base ? ' (saved — enter to replace)' : (p.default_api_base ? '' : ' (optional)')}`}><${Input} value=${apiBase} onInput=${setApiBase} placeholder=${p.has_custom_base ? 'Custom base saved' : (p.default_api_base ? `Default: ${p.default_api_base}` : 'Provider default')} mono /></${Field}>
+    <${Field} label=${`API base${p.has_custom_base && !resetBase ? ' (saved — enter to replace)' : (p.default_api_base ? '' : ' (optional)')}`}>
+      <div style=${{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <div style=${{ flex: 1 }}><${Input} value=${apiBase} onInput=${(v) => { setApiBase(v); if (v.trim()) setResetBase(false); }} placeholder=${p.has_custom_base && !resetBase ? 'Custom base saved' : (p.default_api_base ? `Default: ${p.default_api_base}` : 'Provider default')} mono /></div>
+        ${p.has_custom_base && !resetBase && html`<${Btn} kind="ghost" size="sm" onClick=${() => { setApiBase(''); setResetBase(true); setStatus({ msg: 'Default base will be used after Save.' }); }}>Reset to default</${Btn}>`}
+      </div>
+    </${Field}>
     ${p.needs_key && html`<${Field} label=${`API key${p.has_key ? ' (saved — enter to replace)' : ''}`}><${Input} type="password" value=${apiKey} onInput=${setApiKey} placeholder=${p.has_key ? '••••••••' : 'Paste API key'} autocomplete="off" /></${Field}>`}
   </${ModalShell}>`;
 }
@@ -279,7 +305,7 @@ function ProviderModal({ id }) {
 // ── Confirm dialog ────────────────────────────────────────────────
 // In-app replacement for window.confirm(), which the Tauri webview does not
 // reliably support (it returns false, so the action never fires).
-function ConfirmModal({ title = 'Are you sure?', message, confirmLabel = 'Delete', onConfirm }) {
+function ConfirmModal({ title = 'Are you sure?', message, confirmLabel = 'Delete', onConfirm, cancelLabel = 'Cancel', onCancel }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(null);
   async function go() {
@@ -288,7 +314,7 @@ function ConfirmModal({ title = 'Are you sure?', message, confirmLabel = 'Delete
     catch (e) { setErr(e.message); setBusy(false); }
   }
   return html`<${ModalShell} title=${title} footer=${html`
-    <${Btn} kind="ghost" disabled=${busy} onClick=${closeModal}>Cancel</${Btn}>
+    <${Btn} kind="ghost" disabled=${busy} onClick=${() => { closeModal(); if (onCancel) onCancel(); }}>${cancelLabel}</${Btn}>
     <${Btn} kind="primary" disabled=${busy} onClick=${go}>${busy ? 'Working…' : confirmLabel}</${Btn}>`}>
     ${err && html`<div style=${{ color: 'var(--burgundy-700)', fontSize: 13 }}>${err}</div>`}
     <div style=${{ fontSize: 13.5, color: 'var(--ink-soft)', lineHeight: 1.5 }}>${message}</div>
@@ -315,6 +341,40 @@ function TextPromptModal({ title, label, initial = '', placeholder, confirmLabel
       <${Input} value=${val} onInput=${setVal} placeholder=${placeholder}
         onKeydown=${(e) => { if (e.key === 'Enter') go(); }} />
     </${Field}>
+  </${ModalShell}>`;
+}
+
+// ── Long text (prologue) ─────────────────────────────────────────
+// A big textarea with an optional "load from file" — for pasting a long
+// existing document. Empty text is allowed when `allowEmpty` (clears).
+function LongTextModal({ title, intro, initial = '', placeholder, confirmLabel = 'Save', allowEmpty = false, onSubmit }) {
+  const [val, setVal] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+  async function onFile(e) {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    try {
+      const t = await f.text();
+      setVal((v) => (v.trim() ? `${v.trim()}\n\n${t}` : t));
+    } catch (er) { setErr(`Could not read ${f.name}: ${er.message}`); }
+  }
+  async function go() {
+    if (!allowEmpty && !val.trim()) { setErr('Required'); return; }
+    setBusy(true); setErr(null);
+    try { await onSubmit(val); closeModal(); }
+    catch (e) { setErr(e.message); setBusy(false); }
+  }
+  return html`<${ModalShell} wide title=${title} footer=${html`
+    <input id="ck-longtext-file" type="file" accept=".md,.markdown,.txt,.text,text/plain" onChange=${onFile} style=${{ display: 'none' }} />
+    <${Btn} kind="ghost" size="sm" icon="upload" disabled=${busy} onClick=${() => document.getElementById('ck-longtext-file')?.click()}>Load from file…</${Btn}>
+    <span style=${{ flex: 1 }} />
+    <${Btn} kind="ghost" disabled=${busy} onClick=${closeModal}>Cancel</${Btn}>
+    <${Btn} kind="primary" disabled=${busy} onClick=${go}>${busy ? 'Saving…' : confirmLabel}</${Btn}>`}>
+    ${err && html`<div style=${{ color: 'var(--burgundy-700)', fontSize: 13 }}>${err}</div>`}
+    ${intro && html`<div style=${{ fontSize: 12.5, color: 'var(--ink-muted)', lineHeight: 1.5 }}>${intro}</div>`}
+    <${Textarea} value=${val} onInput=${setVal} rows=${16} placeholder=${placeholder} />
   </${ModalShell}>`;
 }
 
@@ -369,7 +429,7 @@ const SHORTCUT_GROUPS = [
     ['⌘N', 'New page'], ['⌘⇧J', 'Quick capture'],
   ] },
   { head: 'Page', keys: [
-    ['⌘F', 'Find in page'], ['⌘\\', 'Toggle the vault panel (⌘B outside the editor)'], ['⌘⇧K', 'Toggle the side panel'], ['⌘S', 'Save now'], ['⌘/', 'This cheat sheet'],
+    ['⌘F', 'Find in page'], ['⌘\\', 'Toggle the Codex panel (⌘B outside the editor)'], ['⌘⇧K', 'Toggle the side panel'], ['⌘S', 'Save now'], ['⌘/', 'This cheat sheet'],
   ] },
   { head: 'Editor', keys: [
     ['⌘B / ⌘I', 'Bold / italic'], ['⌘L', 'Wrap as [[wikilink]]'],
@@ -428,6 +488,10 @@ function PickedChip({ label, onRemove }) {
 
 const yamlQuote = (s) => `"${String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 
+// Mirrors timeline::parse_world_date: circa prefix, signed year[-mm[-dd]],
+// optional era word — or an era on its own.
+const WORLD_DATE = /^(?:(?:~|c\.|ca\.)\s*)?(?:-?\d+(?:-\d+(?:-\d+)?)?(?:\s+\p{L}{1,12})?|\p{L}{1,12})$/u;
+
 function NewEventModal({ date: presetDate = '', order: presetOrder = '', onCreated }) {
   const [title, setTitle] = useState('');
   const [date, setDate] = useState(presetDate);
@@ -443,6 +507,11 @@ function NewEventModal({ date: presetDate = '', order: presetOrder = '', onCreat
     const t = title.trim();
     if (!t) { setErr('Title is required'); return; }
     if (!date.trim() && !String(order).trim()) { setErr('Give it a date or an order number'); return; }
+    if (date.trim() && !WORLD_DATE.test(date.trim())) {
+      setErr('The timeline can\'t read that date. Use year[-month[-day]] with an optional era, e.g. 1374-08-12 DR, ~890 or -500.');
+      return;
+    }
+    if (!date.trim() && !/^-?\d+$/.test(String(order).trim())) { setErr('Order must be a whole number'); return; }
     setBusy(true); setErr(null);
     const fm = ['---', 'kind: event'];
     if (date.trim()) fm.push(`date: ${yamlQuote(date.trim())}`);
@@ -455,7 +524,9 @@ function NewEventModal({ date: presetDate = '', order: presetOrder = '', onCreat
     if (summary.trim()) fm.push(`summary: ${yamlQuote(summary.trim())}`);
     fm.push('---');
     try {
-      const page = await createVaultPage(t, 'event', 'Events');
+      const folders = store.vaultFolders || [];
+      const folder = folders.find((f) => kindForFolder(f.split('/').pop()) === 'event') || 'Events';
+      const page = await createVaultPage(t, 'event', folder);
       await saveVaultPage(page.path, `${fm.join('\n')}\n\n# ${page.title}\n`);
       setOp(`Event saved to ${page.path}`, 'done');
       closeModal();
@@ -502,7 +573,7 @@ function MovePageModal({ name, folders = [], current = '', onSubmit }) {
   const [dest, setDest] = useState(current);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(null);
-  const options = [{ value: '', label: 'Vault root' }, ...folders.map((f) => ({ value: f, label: f }))];
+  const options = [{ value: '', label: 'Codex (top level)' }, ...folders.map((f) => ({ value: f, label: f }))];
   async function go() {
     setBusy(true); setErr(null);
     try { await onSubmit(dest); closeModal(); }
@@ -656,7 +727,7 @@ function PromotePageModal({ page, folders = [] }) {
     setKind(k);
     if (!touched) setDest(folderForKind(k, folders) ?? currentDir);
   }
-  const options = [{ value: '', label: 'Vault root' }, ...folders.map((f) => ({ value: f, label: f }))];
+  const options = [{ value: '', label: 'Codex (top level)' }, ...folders.map((f) => ({ value: f, label: f }))];
   async function go() {
     setBusy(true); setErr(null);
     try {
@@ -996,7 +1067,7 @@ function CodexImportModal() {
     : html`<${Btn} kind="ghost" onClick=${() => setRows(null)}>Back</${Btn}>
         <${Btn} kind="primary" icon="check" disabled=${busy || !pickedCount} onClick=${save}>${busy ? 'Saving…' : `Save ${pickedCount} ${pickedCount === 1 ? 'entry' : 'entries'}`}</${Btn}>`;
 
-  return html`<${ModalShell} wide title="Import to codex" footer=${footer}>
+  return html`<${ModalShell} wide title="Import notes with AI" footer=${footer}>
     ${err && html`<div style=${{ color: 'var(--burgundy-700)', fontSize: 13 }}>${err}</div>`}
     ${rows === null ? html`
       <div style=${{ fontSize: 12.5, color: 'var(--ink-muted)', lineHeight: 1.5 }}>
@@ -1223,7 +1294,7 @@ function VaultDiagnosticsModal() {
   const empty = diag && !diag.broken_links.length && !diag.broken_media.length
     && !diag.orphans.length && !diag.conflicts.length && !diag.scan_errors.length;
 
-  return html`<${ModalShell} title="Vault diagnostics" wide>
+  return html`<${ModalShell} title="Codex diagnostics" wide>
     ${!diag && html`<${Spinner} />`}
     ${empty && html`<div style=${{ fontSize: 13, color: 'var(--ink-muted)' }}>All clear — no broken links, orphans, or conflicts.</div>`}
     ${diag && html`<div style=${{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -1393,6 +1464,7 @@ export function ModalHost({ modal }) {
     case 'viewer': return html`<${ViewerModal} ...${modal.props} />`;
     case 'confirm': return html`<${ConfirmModal} ...${modal.props} />`;
     case 'textPrompt': return html`<${TextPromptModal} ...${modal.props} />`;
+    case 'longText': return html`<${LongTextModal} ...${modal.props} />`;
     case 'movePage': return html`<${MovePageModal} ...${modal.props} />`;
     case 'newPage': return html`<${NewPageModal} ...${modal.props} />`;
     case 'promotePage': return html`<${PromotePageModal} ...${modal.props} />`;

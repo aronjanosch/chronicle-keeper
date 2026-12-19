@@ -168,6 +168,14 @@ pub fn digest(world_root: &Path, cfg: &WorldConfig) -> String {
     out.push_str(&format!("{} pages.\n", pages.len()));
     out.push_str(&world_facts(world_root, cfg));
 
+    // Same marker list_pages uses, so GM-only pages are never mistaken for
+    // something the players know.
+    let gm_marker = |p: &vault::PageInfo| {
+        std::fs::read_to_string(vault_root.join(&p.path))
+            .ok()
+            .filter(|c| crate::gm::is_gm_page(c))
+            .map_or("", |_| " [GM ONLY]")
+    };
     let kind_of = |p: &vault::PageInfo| match p.kind.as_deref().unwrap_or("") {
         "" => String::new(),
         k => format!(" [{k}]"),
@@ -180,7 +188,13 @@ pub fn digest(world_root: &Path, cfg: &WorldConfig) -> String {
             } else {
                 format!(" — {}", p.summary.trim())
             };
-            format!("- {}{}{}{summary}\n", p.path, kind_of(p), gap_marker(p))
+            format!(
+                "- {}{}{}{}{summary}\n",
+                p.path,
+                kind_of(p),
+                gm_marker(p),
+                gap_marker(p)
+            )
         })
         .collect();
 
@@ -191,7 +205,15 @@ pub fn digest(world_root: &Path, cfg: &WorldConfig) -> String {
     } else {
         let paths_only: String = pages
             .iter()
-            .map(|p| format!("- {}{}{}\n", p.path, kind_of(p), gap_marker(p)))
+            .map(|p| {
+                format!(
+                    "- {}{}{}{}\n",
+                    p.path,
+                    kind_of(p),
+                    gm_marker(p),
+                    gap_marker(p)
+                )
+            })
             .collect();
         if paths_only.len() <= PAGE_LIST_CAP {
             out.push_str("(summaries omitted to fit — read_page or search_pages for detail)\n");

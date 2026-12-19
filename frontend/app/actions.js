@@ -1,6 +1,6 @@
 // All data operations. Thin wrappers over the HTTP client that update the store.
 // Ported 1:1 from the legacy app.js so the backend contract is unchanged.
-import { store, setState, setOp, bump, navigate, apiFetch, apiJson, apiText, apiStream, apiUrl, slugify, toneFor, initials, loadWorldTabs, remapTabs, pruneTabs } from './core.js';
+import { store, setState, setOp, bump, navigate, openModal, apiFetch, apiJson, apiText, apiStream, apiUrl, slugify, toneFor, initials, loadWorldTabs, remapTabs, pruneTabs } from './core.js';
 import { togglePinned, movePinned, remapPaths } from './worldPrefs.js';
 import { remapFolderIcons } from './folderIcons.js';
 
@@ -17,7 +17,7 @@ export async function loadCampaigns() {
 }
 
 function decorateCampaign(c) {
-  return { ...c, sigil: initials(c.name).slice(0, 1), tone: toneFor(c.campaign_id || c.name) };
+  return { ...c, sigil: initials(c.name).slice(0, 1), tone: c.tone || toneFor(c.campaign_id || c.name) };
 }
 
 export async function openCampaign(id) {
@@ -33,7 +33,7 @@ export async function openCampaign(id) {
     // Chats are per-world: drop a previous world's chat binding so the Keeper
     // never posts a stale chatId to this world's root (→ "Chat not found").
     const keeper = store.keeper && store.keeper.campaignId !== id
-      ? { ...store.keeper, campaignId: id, chatId: null, events: [], attachments: [], live: null, error: null }
+      ? { ...store.keeper, campaignId: id, chatId: null, events: [], attachments: [], live: null, error: null, undoable: 0, draft: '' }
       : store.keeper;
     setState({
       campaign,
@@ -47,7 +47,11 @@ export async function openCampaign(id) {
     if (vaultTree) pruneTabs(vaultTree.pages || []);
     if (campaign.vault_path) { loadVaultLinks(id); loadKindSchemas(id); loadAtlasMaps(id); loadTemplates(id); }
     navigate('campaign', { id });
-  } catch (e) { setState({ error: e.message, loading: false }); }
+  } catch (e) {
+    // store.error is only rendered on an empty library — say it where the user is.
+    setState({ error: e.message, loading: false });
+    setOp(`Couldn't open this world: ${e.message}`, 'err');
+  }
 }
 
 export async function refreshCampaignSessions() {
@@ -80,7 +84,7 @@ export async function createCampaign(form) {
   await apiJson(`/campaigns/${id}`, 'PUT', {
     name: form.name, system: form.system, setting: form.setting,
     default_language: form.default_language, gm: form.gm, gm_pronouns: form.gm_pronouns,
-    players: form.players, extra_info: form.extra_info,
+    players: form.players, extra_info: form.extra_info, tone: form.tone || '',
   });
   if (form.genre) await applyGenrePack(id, form.genre);
   await loadCampaigns();
@@ -135,8 +139,16 @@ export async function updateCampaign(patch) {
   await loadCampaigns();
 }
 
-// Build/rebuild the campaign "story so far" recap from existing session
-// summaries (one LLM call, server-side). Updates the loaded campaign in place.
+// The hand-written "before Chronicle Keeper" prologue; empty text clears it.
+export async function savePrologue(text) {
+  const id = store.campaign?.campaign_id;
+  if (!id) return;
+  const r = await apiJson(`/campaigns/${id}/prologue`, 'PUT', { text });
+  setState({ campaign: { ...store.campaign, prologue: r.prologue } });
+}
+
+// Build/rebuild the campaign "story so far" recap from the prologue and the
+// session summaries (one LLM call, server-side). Updates the campaign in place.
 export async function generateRecap() {
   const id = store.campaign?.campaign_id;
   if (!id) return;
@@ -211,12 +223,21 @@ export function revealPath(path) {
 }
 
 // ── Vault pages ───────────────────────────────────────────────────
-// Native folder picker in the Tauri shell; null in browser-dev (path typed instead).
-export async function pickVaultFolder() {
+// Native folder picker in the Tauri shell; null when the user cancels. Without
+// the native dialog (browser dev) the path is typed into an in-app prompt — the
+// webview's window.prompt is unreliable, and a cancelled picker must not pop one.
+export async function pickVaultFolder(title = 'Choose a folder') {
   const dialog = window.__TAURI__?.dialog;
-  if (!dialog?.open) return null;
-  const picked = await dialog.open({ directory: true, multiple: false, title: 'Choose a vault folder' });
-  return typeof picked === 'string' ? picked : null;
+  if (dialog?.open) {
+    const picked = await dialog.open({ directory: true, multiple: false, title });
+    return typeof picked === 'string' ? picked : null;
+  }
+  return new Promise((resolve) => {
+    openModal('textPrompt', {
+      title, label: 'Absolute folder path', confirmLabel: 'Use folder',
+      onSubmit: (v) => resolve(v.trim()),
+    });
+  });
 }
 
 // Layout sniff for the New-World "open existing" preview. Null on any error
@@ -473,9 +494,12 @@ export async function readVaultPage(path) {
   return page;
 }
 
-export async function saveVaultPage(path, content) {
+// `base`: the content this client last saw on disk. When given, the server
+// refuses with 409 if the file changed since (another app, the Keeper).
+export async function saveVaultPage(path, content, base) {
   const id = store.campaign.campaign_id;
-  const page = await apiJson(`/campaigns/${id}/vault/pages/${encodeURI(path)}`, 'PUT', { content });
+  const body = base == null ? { content } : { content, base_content: base };
+  const page = await apiJson(`/campaigns/${id}/vault/pages/${encodeURI(path)}`, 'PUT', body);
   if (page.path && page.path !== path) remapTabs(path, page.path);
   setState({
     currentPage: store.currentPage?.path === path ? page : store.currentPage,
@@ -720,7 +744,11 @@ export async function deleteAtlasMap(mapId) {
 }
 
 // ── Sessions ──────────────────────────────────────────────────────
-export async function loadSession(id) {
+// Resolves true once the session is loaded (and showing, unless
+// `navigate: false`), false if loading failed (the error is already reported).
+// `navigate: false` refreshes the store without leaving the current screen
+// (a background job finishing must not pull the user away).
+export async function loadSession(id, { navigate: go = true } = {}) {
   setState({ loading: true, error: null });
   try {
     const session = await apiFetch(`/session/${id}`);
@@ -744,8 +772,13 @@ export async function loadSession(id) {
     }
     setState({ session, campaign, transcripts: transcripts || [], summaries: summaries || [], summaryPreview, loading: false });
     if (loadErr) setOp(`Couldn't load this session's artifacts: ${loadErr.message}`, 'err');
-    navigate('session', { id });
-  } catch (e) { setState({ error: e.message, loading: false }); }
+    if (go) navigate('session', { id });
+    return true;
+  } catch (e) {
+    setState({ error: e.message, loading: false });
+    setOp(`Couldn't open this session: ${e.message}`, 'err');
+    return false;
+  }
 }
 
 // The review is a free-form Keeper chat, so "done" is the GM's call, not derived.
@@ -798,6 +831,15 @@ export async function saveSummaryEdit(artifactId, content) {
   if (!sid) return;
   await apiJson(`/sessions/${sid}/summaries/${artifactId}`, 'PUT', { content });
   await loadSession(sid);
+}
+
+// A summary written by hand — a past session kept as notes, no recording.
+export async function createManualSummary(content) {
+  const sid = store.session?.session_id;
+  if (!sid) return;
+  await apiJson(`/sessions/${sid}/summaries`, 'POST', { content });
+  await loadSession(sid);
+  await refreshCampaignSessions();
 }
 
 export async function deleteArtifact(kind, artifactId) {
@@ -928,31 +970,41 @@ export async function restorePromptDefaults() {
   return list;
 }
 
+// Live summarize runs keyed by session id, so one session's stream never shows
+// on (or blocks) another session's Summarize screen.
+function setSummaryStream(sid, stream) {
+  const next = { ...store.summaryStreams };
+  if (stream) next[sid] = stream; else delete next[sid];
+  setState({ summaryStreams: next });
+}
+
 export async function runSummarize({ transcriptId, provider, model, title, context, systemPrompt }) {
   const sid = store.session?.session_id;
   if (!sid) return;
   setOp(`Summarizing with ${provider}…`);
-  setState({ summaryStreaming: { stage: 'reading', text: '' } });
+  setSummaryStream(sid, { stage: 'reading', text: '' });
   try {
     let acc = '';
     let failure = null;
+    let finished = false;
     await apiStream('/summarize/stream', {
       session_id: sid, transcript_id: transcriptId || null, provider, model: model || null,
       base_url: null, title: title || null, context: context || null, system_prompt: systemPrompt || null,
     }, (ev) => {
       switch (ev.stage) {
         case 'reading':
-          setState({ summaryStreaming: { stage: 'reading', text: acc } });
+          setSummaryStream(sid, { stage: 'reading', text: acc });
           break;
         case 'writing':
           acc += ev.token || '';
-          setState({ summaryStreaming: { stage: 'writing', text: acc } });
+          setSummaryStream(sid, { stage: 'writing', text: acc });
           break;
         case 'metadata':
-          setState({ summaryStreaming: { stage: 'metadata', text: acc } });
+          setSummaryStream(sid, { stage: 'metadata', text: acc });
           break;
         case 'done':
-          setState({ summaryStreaming: null });
+          finished = true;
+          setSummaryStream(sid, null);
           break;
         case 'error':
           failure = ev.message || 'Summarization failed.';
@@ -960,7 +1012,14 @@ export async function runSummarize({ transcriptId, provider, model, title, conte
       }
     });
     if (failure) throw new Error(failure);
-    await loadSession(sid);
+    // The stream closed without a verdict (server restart, dropped connection).
+    if (!finished) throw new Error('Summarization stopped unexpectedly. Try again.');
+    // Only follow the run to the session screen if the user is still on it;
+    // otherwise refresh quietly and leave them where they are.
+    const r = store.route;
+    const watching = (r.name === 'summarize' || r.name === 'session') && r.params?.id === sid;
+    if (watching) await loadSession(sid);
+    else if (store.session?.session_id === sid) await loadSession(sid, { navigate: false });
     await refreshCampaignSessions();
     // Auto-extract may have created stub pages; refresh so a later codex visit
     // shows them without a manual reload.
@@ -968,8 +1027,9 @@ export async function runSummarize({ transcriptId, provider, model, title, conte
     bump('vault'); // an open extracted page should refresh its body
     setOp('Summary complete', 'done');
   } catch (e) {
-    setState({ summaryStreaming: null });
     setOp(e.message, 'err');
+  } finally {
+    setSummaryStream(sid, null);
   }
 }
 
@@ -1035,8 +1095,9 @@ export async function saveLlmProvider(id, body) {
   return result;
 }
 
-export function testLlmProvider(id, model) {
-  return apiJson(`/llm-providers/${id}/test`, 'POST', { model: model || null });
+// Tests what the dialog shows: typed-but-unsaved key/base/model override the saved ones.
+export function testLlmProvider(id, { model, apiKey, apiBase } = {}) {
+  return apiJson(`/llm-providers/${id}/test`, 'POST', { model: model || null, api_key: apiKey || null, api_base: apiBase || null });
 }
 
 export function pingLlmProvider(id) {
@@ -1045,8 +1106,16 @@ export function pingLlmProvider(id) {
 
 // Live model list (Ollama only); empty array for other providers.
 export async function fetchLlmModels(id) {
-  try { return (await apiFetch(`/llm-providers/${id}/models`)).models || []; }
-  catch (_) { return []; }
+  return (await fetchLlmModelList(id)).models;
+}
+
+// Model list plus whether the provider answered at all, so "Ollama isn't
+// running" can be told apart from "nothing pulled yet".
+export async function fetchLlmModelList(id) {
+  try {
+    const r = await apiFetch(`/llm-providers/${id}/models`);
+    return { models: r.models || [], reachable: r.reachable !== false, error: r.error || null };
+  } catch (e) { return { models: [], reachable: false, error: e.message }; }
 }
 
 // Kick off an Ollama model pull; progress is polled via pollOllamaPull().

@@ -4,7 +4,7 @@
 // different calendars, so they don't mix. Sessions with a `world_date` in
 // session.toml also appear on the World lane as `session:<id>` entries.
 import { html, useState, useEffect } from '../../vendor/htm-preact-standalone.mjs';
-import { navigate, useStore, apiFetch, openModal, fmtDate, fmtInWorld } from '../core.js';
+import { navigate, useStore, apiFetch, openModal, fmtDate, fmtInWorld, setOp } from '../core.js';
 import { Shell, Sidebar, Topbar } from '../shell.js';
 import { Icon, Empty, Btn, useAsset } from '../ui.js';
 import { refreshCampaignSessions, loadSession, loadVaultTree } from '../actions.js';
@@ -174,16 +174,34 @@ function groupPreset(g, events) {
   return { order: next };
 }
 
-function WorldLane({ events, onAdd, cid }) {
+// Pages with a `date:` the timeline can't read would otherwise vanish silently.
+function UnreadableDates({ items }) {
+  if (!items?.length) return null;
+  return html`<div style=${{ margin: '0 0 18px', padding: '10px 14px', border: '1px dashed var(--rule-strong)', borderRadius: 8, background: 'var(--surface)', fontSize: 13 }}>
+    <div style=${{ fontWeight: 600, marginBottom: 4 }}>${items.length === 1 ? 'One page has a date' : `${items.length} pages have dates`} the timeline can't read</div>
+    <div style=${{ color: 'var(--ink-faint)', marginBottom: 6 }}>Use <code>year-month-day</code> with an optional era, e.g. <code>1374-08-12 DR</code>, <code>~890</code> or <code>-500</code>.</div>
+    ${items.map((u) => html`<div key=${u.path}>
+      <a href="#" style=${{ color: 'var(--burgundy)' }} onClick=${(e) => { e.preventDefault(); navigate('page', { path: u.path }); }}>${u.title}</a>
+      <span style=${{ color: 'var(--ink-faint)' }}> — “${u.date}”</span>
+    </div>`)}
+  </div>`;
+}
+
+function WorldLane({ events, unreadable, error, onAdd, cid }) {
   const [f, setF] = useState({});
+  if (error) {
+    return html`<${Empty} icon="time" title="The timeline couldn't load">${error}</${Empty}>`;
+  }
   if (!events.length) {
-    return html`<${Empty} icon="time" title="No dated pages yet">
+    return html`<div><${UnreadableDates} items=${unreadable} />
+    <${Empty} icon="time" title="No dated pages yet">
       Give any page a <code>date:</code> frontmatter field (<code>1374-08-12 DR</code> style —
       year, optional month/day, optional era) and it appears here; calendar-less worlds can use
       an <code>order:</code> integer instead. The <b>event</b> kind carries the field by
-      default; month and era names come from <code>[calendar]</code> in <code>.ck/config.toml</code>.
+      default. Month names and the order of eras can be set under <code>[calendar]</code> in
+      <code>.ck/config.toml</code>; unknown eras sort after known ones.
       <div style=${{ marginTop: 14 }}><${Btn} kind="primary" onClick=${() => onAdd({})}>Add the first event</${Btn}></div>
-    </${Empty}>`;
+    </${Empty}></div>`;
   }
   const filtered = applyFilters(events, f);
   const groups = groupEvents(filtered);
@@ -197,6 +215,7 @@ function WorldLane({ events, onAdd, cid }) {
     }
   }
   return html`<div>
+    <${UnreadableDates} items=${unreadable} />
     <${FilterBar} events=${events} f=${f} setF=${setF} />
     ${!filtered.length && html`<div style=${{ fontSize: 12.5, color: 'var(--ink-faint)', fontStyle: 'italic' }}>No events match these filters.</div>`}
     <div style=${{ display: 'flex', flexDirection: 'column', gap: 26 }}>
@@ -252,7 +271,10 @@ export function TimelineScreen() {
 
   const reload = () => apiFetch(`/campaigns/${c.campaign_id}/timeline`)
     .then(setData)
-    .catch(() => setData({ events: [] }));
+    .catch((e) => {
+      setOp(`Couldn't load the timeline: ${e.message}`, 'err');
+      setData({ events: [], error: e.message });
+    });
 
   useEffect(() => {
     if (!c) return;
@@ -288,7 +310,7 @@ export function TimelineScreen() {
       ${data === null
         ? html`<div style=${{ color: 'var(--ink-faint)', fontStyle: 'italic' }}>Loading…</div>`
         : tab === 'world'
-          ? html`<${WorldLane} events=${data.events || []} onAdd=${addEvent} cid=${c.campaign_id} />`
+          ? html`<${WorldLane} events=${data.events || []} unreadable=${data.unreadable} error=${data.error} onAdd=${addEvent} cid=${c.campaign_id} />`
           : html`<${SessionLane} sessions=${sessions} />`}
     </div>
   </${Shell}>`;

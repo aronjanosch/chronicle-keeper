@@ -111,15 +111,17 @@ export function GraphScreen() {
     loadRelations(c.campaign_id);
   }, [c?.campaign_id, store.dirty_vault]);
 
-  if (!c) { navigate('library'); return null; }
-
   const pages = store.vaultPages || [];
   const links = (store.vaultLinks || {}).links || [];
   const relations = (store.vaultRelations || []);
-  const graph = useMemo(
-    () => buildGraph(pages, links, relations),
-    [pages.length, links.length, relations.length],
-  );
+  // Rebuild on any rename or kind change, not just when counts move — but not
+  // on every reload with identical content, which would restart the layout.
+  const graphKey = useMemo(() => [
+    pages.map((p) => `${p.path}|${p.title}|${p.kind}`).join('\n'),
+    links.map((l) => `${l.source_path}>${l.target_path}`).join('\n'),
+    relations.map((r) => `${r.source_path}>${r.predicate}>${r.target_path}`).join('\n'),
+  ].join('\u0000'), [pages, links, relations]);
+  const graph = useMemo(() => buildGraph(pages, links, relations), [graphKey]);
 
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -195,6 +197,8 @@ export function GraphScreen() {
   ]} right=${html`<span style=${{ fontSize: 11.5, fontFamily: 'var(--font-mono)', color: 'var(--ink-faint)' }}>
     ${filtered ? `${visible.length} of ${graph.nodes.length}` : graph.nodes.length} pages · ${graph.edges.length} links
   </span>`} />`;
+
+  if (!c) { navigate('library'); return null; }
 
   return html`<${Shell} sidebar=${html`<${Sidebar} variant="campaign" active="graph" campaign=${c} />`}
     topbar=${topbar} bodyStyle=${{ padding: 0 }}>

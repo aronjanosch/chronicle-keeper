@@ -3,13 +3,14 @@
 // into SQL so ranking + the 50-hit cap stay correct. Pages-only scope; the
 // summaries/transcripts tiers land in 7d.
 import { html, useState, useEffect, useRef } from '../../vendor/htm-preact-standalone.mjs';
-import { navigate, useStore } from '../core.js';
+import { navigate, useStore, setOp } from '../core.js';
 import { Shell, Sidebar, Topbar } from '../shell.js';
 import { Icon, Input, Empty } from '../ui.js';
 import { searchVault, searchSessions, loadVaultTree, loadVaultTags, loadVaultProperties, refreshCampaignSessions } from '../actions.js';
 import { parseQuery, removeToken, suggest, tokenLabel } from '../searchQuery.js';
 import { KINDS, iconForKind, dirOf } from './codex.js';
 import { openPageEvt } from '../tabs.js';
+import { sanitizeHtml } from '../sanitize.js';
 
 const SCOPES = [
   { value: 'pages', label: 'Pages', icon: 'book' },
@@ -57,6 +58,7 @@ export function SearchScreen() {
   const [propKeys, setPropKeys] = useState([]);
   const [loading, setLoading] = useState(false);
   const timer = useRef(null);
+  const reqSeq = useRef(0);
   const inputRef = useRef(null);
 
   useEffect(() => { if (cid) { loadVaultTree(cid); loadVaultTags(cid); refreshCampaignSessions(); } inputRef.current?.focus(); }, [cid]);
@@ -88,13 +90,19 @@ export function SearchScreen() {
 
   useEffect(() => {
     if (timer.current) clearTimeout(timer.current);
+    // Every change invalidates in-flight requests: only the latest may land.
+    const seq = ++reqSeq.current;
     const runnable = query.length >= 2 || (scope === 'pages' && filtered);
     if (!cid || !runnable) { setResults([]); setLoading(false); return; }
     setLoading(true);
     timer.current = setTimeout(() => {
       const p = scope === 'pages' ? searchVault(query.length >= 2 ? query : '', facets) : searchSessions(query, scope);
-      p.then((hits) => { setResults(hits || []); setLoading(false); })
-        .catch(() => { setResults([]); setLoading(false); });
+      p.then((hits) => { if (seq === reqSeq.current) { setResults(hits || []); setLoading(false); } })
+        .catch((e) => {
+          if (seq !== reqSeq.current) return;
+          setResults([]); setLoading(false);
+          setOp(`Search failed: ${e?.message || e}`, 'err');
+        });
     }, 220);
     return () => { if (timer.current) clearTimeout(timer.current); };
   }, [query, facetKey, scope, cid, store.dirty_vault]);
@@ -197,7 +205,7 @@ export function SearchScreen() {
                         </span>
                       </div>
                       ${h.snippet && html`<div style=${{ fontSize: 12.5, color: 'var(--ink-soft)', marginTop: 5, lineHeight: 1.5 }}
-                        dangerouslySetInnerHTML=${{ __html: h.snippet }} />`}
+                        dangerouslySetInnerHTML=${{ __html: sanitizeHtml(h.snippet) }} />`}
                     </div>`)
                   : results.map((h, i) => html`<div key=${i} onClick=${() => openSession(h)}
                       style=${{ padding: '11px 14px', border: '1px solid var(--rule)', borderRadius: 8, marginBottom: 8, cursor: 'pointer', background: 'var(--surface)' }}
@@ -210,7 +218,7 @@ export function SearchScreen() {
                         ${h.turn != null && html`<span style=${{ fontSize: 11, color: 'var(--ink-faint)', fontVariantNumeric: 'tabular-nums' }}>turn ${h.turn}</span>`}
                       </div>
                       ${h.snippet && html`<div style=${{ fontSize: 12.5, color: 'var(--ink-soft)', marginTop: 5, lineHeight: 1.5 }}
-                        dangerouslySetInnerHTML=${{ __html: h.snippet }} />`}
+                        dangerouslySetInnerHTML=${{ __html: sanitizeHtml(h.snippet) }} />`}
                     </div>`)}
               </div>`}
     </div>

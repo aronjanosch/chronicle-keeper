@@ -71,7 +71,7 @@ export function TemplateScreen() {
   const savedChip = html`<span style=${{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12,
     color: saveState === 'saved' ? 'var(--moss)' : 'var(--ink-faint)' }}>
     <${Icon} name=${saveState === 'saved' ? 'check' : 'feather'} size=${12} />
-    ${saveState === 'saving' ? 'Saving…' : saveState === 'dirty' ? 'Unsaved' : 'Saved to vault'}
+    ${saveState === 'saving' ? 'Saving…' : saveState === 'dirty' ? 'Unsaved' : 'Saved'}
   </span>`;
   const topbar = html`<${Topbar} crumbs=${crumbs}
     right=${html`<div style=${{ display: 'flex', gap: 10, alignItems: 'center' }}>

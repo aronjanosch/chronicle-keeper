@@ -83,7 +83,7 @@ pub fn read_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "read_page".into(),
-            description: "Read one Codex page (frontmatter + body) by vault-relative path.".into(),
+            description: "Read one Codex page (frontmatter + body) by Codex-relative path.".into(),
             schema: obj(json!({ "path": { "type": "string" } }), &["path"]),
         },
         ToolDef {
@@ -191,7 +191,7 @@ pub fn read_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "read_recap".into(),
-            description: "Read the world's \"story so far\" recap, if one has been generated.".into(),
+            description: "Read the world's \"story so far\": the hand-written prologue (events before the first recorded session) and the generated recap, whichever exist.".into(),
             schema: obj(json!({}), &[]),
         },
         ToolDef {
@@ -249,7 +249,7 @@ pub fn write_tools() -> Vec<ToolDef> {
                     "x": { "type": "number" },
                     "y": { "type": "number" },
                     "near": { "type": "string", "description": "existing pin or region name to place beside" },
-                    "page": { "type": "string", "description": "vault-relative page path to link" }
+                    "page": { "type": "string", "description": "Codex-relative page path to link" }
                 }),
                 &["map", "name"],
             ),
@@ -259,7 +259,7 @@ pub fn write_tools() -> Vec<ToolDef> {
             description: "Create a new Codex page. Full file content including `---` frontmatter (kind, summary). Timeline event pages (kind: event) go in Events/. Errors if the page already exists.".into(),
             schema: obj(
                 json!({
-                    "path": { "type": "string", "description": "vault-relative, e.g. NPCs/Baron Aldric.md" },
+                    "path": { "type": "string", "description": "Codex-relative, e.g. NPCs/Baron Aldric.md" },
                     "content": { "type": "string" }
                 }),
                 &["path", "content"],
@@ -360,7 +360,7 @@ pub fn structural_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "move_page".into(),
-            description: "Move a Codex page into a different folder (filename unchanged). Pass new_folder as vault-relative; empty string = Codex root.".into(),
+            description: "Move a Codex page into a different folder (filename unchanged). Pass new_folder as Codex-relative; empty string = Codex root.".into(),
             schema: obj(
                 json!({
                     "path": { "type": "string" },
@@ -376,7 +376,7 @@ pub fn structural_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "create_folder".into(),
-            description: "Create an empty folder in the Codex by vault-relative path.".into(),
+            description: "Create an empty folder in the Codex by Codex-relative path.".into(),
             schema: obj(json!({ "path": { "type": "string" } }), &["path"]),
         },
     ]
@@ -515,7 +515,7 @@ pub fn foundry_tools() -> Vec<ToolDef> {
 pub fn shell_tools() -> Vec<ToolDef> {
     vec![ToolDef {
         name: "run_command".into(),
-        description: "Run a shell command in the world folder (grep/awk/sed/ls over the vault, batch text surgery). Runs via /bin/sh -c with cwd = world root, 60s timeout, output capped. Always asks the user per call.".into(),
+        description: "Run a shell command in the world folder (grep/awk/sed/ls over the Codex, batch text surgery). Runs via /bin/sh -c with cwd = world root, 60s timeout, output capped. Always asks the user per call.".into(),
         schema: json!({
             "type": "object",
             "properties": { "command": { "type": "string" } },
@@ -834,8 +834,13 @@ fn foundry_preview(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Value,
         "foundry_create_actor" => {
             let t = str_arg("actor_type");
             let t = if t.is_empty() { "npc" } else { t };
+            let stats = if args.get("system").is_some_and(|v| v.is_object()) {
+                "with stats"
+            } else {
+                "bare stub"
+            };
             format!(
-                "create actor “{}” ({t}) in FoundryVTT — bare stub, no remote undo",
+                "create actor “{}” ({t}) in FoundryVTT — {stats}, no remote undo",
                 str_arg("name")
             )
         }
@@ -1223,6 +1228,13 @@ fn write_preview(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Value, S
                     "Page already exists: {path} — use edit_page or write_page."
                 ));
             }
+            // Same check as the dispatch, so the user isn't asked to approve
+            // a create that will be refused.
+            if let Some(existing) = vault::find_page(&vault_root, &path) {
+                return Err(format!(
+                    "A page for that name already exists at {existing} — edit it instead."
+                ));
+            }
             Ok(json!({ "path": path, "old": Value::Null, "new": cap_preview(&str_arg("content")) }))
         }
         "edit_page" => {
@@ -1296,18 +1308,29 @@ fn structural_preview(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Val
                 return Err("missing 'path'".into());
             }
             Ok(
-                json!({ "path": p, "action": "create_folder", "summary": format!("Create folder {p}/") }),
+                json!({ "path": p, "action": "create_folder", "summary": format!("create folder {p}/") }),
             )
         }
         "delete_page" => {
             let path = norm_md_path(&str_arg("path"));
             vault::read_page(&vault_root, &path).map_err(|_| format!("Page not found: {path}"))?;
-            Ok(json!({ "path": path, "action": "delete", "summary": format!("Delete {path}") }))
+            let n = backlink_count(ctx, &vault_root, &path);
+            let links = match n {
+                0 => String::new(),
+                1 => " (1 page links to it)".to_string(),
+                n => format!(" ({n} pages link to it)"),
+            };
+            Ok(json!({
+                "path": path, "action": "delete",
+                "summary": format!("delete {path}{links}"),
+                "note": "Moves to the Trash — undoable.",
+            }))
         }
         "rename_page" => {
             let path = norm_md_path(&str_arg("path"));
             vault::read_page(&vault_root, &path).map_err(|_| format!("Page not found: {path}"))?;
             let to = rename_target(&path, &str_arg("new_name"))?;
+            ensure_free(&vault_root, &path, &to)?;
             let n = backlink_count(ctx, &vault_root, &path);
             let links = if n == 0 {
                 String::new()
@@ -1316,20 +1339,35 @@ fn structural_preview(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Val
             };
             Ok(json!({
                 "path": path, "to": to, "action": "rename",
-                "summary": format!("Rename {} → {}{}", stem(&path), stem(&to), links),
+                "summary": format!("rename {} → {}{}", stem(&path), stem(&to), links),
             }))
         }
         "move_page" => {
             let path = norm_md_path(&str_arg("path"));
             vault::read_page(&vault_root, &path).map_err(|_| format!("Page not found: {path}"))?;
             let to = move_target(&path, &str_arg("new_folder"));
+            ensure_free(&vault_root, &path, &to)?;
             Ok(json!({
                 "path": path, "to": to, "action": "move",
-                "summary": format!("Move {path} → {to}"),
+                "summary": format!("move {path} → {to}"),
             }))
         }
         other => Err(format!("not a structural tool: {other}")),
     }
+}
+
+/// The rename/move destination must be free (`vault::move_entry` refuses
+/// otherwise) — fail at preview time instead of after approval.
+fn ensure_free(vault_root: &std::path::Path, from: &str, to: &str) -> Result<(), String> {
+    if from == to {
+        return Err(format!("{from} is already there."));
+    }
+    if vault_root.join(to).exists() {
+        return Err(format!(
+            "Already exists: {to} — pick another name or folder."
+        ));
+    }
+    Ok(())
 }
 
 fn gm_badge(vault_root: &std::path::Path, path: &str) -> &'static str {
@@ -1381,12 +1419,29 @@ fn move_target(path: &str, new_folder: &str) -> String {
 }
 
 fn backlink_count(ctx: &ToolCtx<'_>, vault_root: &std::path::Path, path: &str) -> usize {
-    ctx.state
+    backlink_sources(ctx, vault_root, path).len()
+}
+
+/// Other pages linking to `path` (deduplicated) — the pages a rename/move
+/// rewrites.
+pub fn backlink_sources(
+    ctx: &ToolCtx<'_>,
+    vault_root: &std::path::Path,
+    path: &str,
+) -> Vec<String> {
+    let mut out: Vec<String> = ctx
+        .state
         .with_index(vault_root, |conn| index::sources_linking_to(conn, path))
         .ok()
         .and_then(|r| r.ok())
-        .map(|v| v.iter().filter(|(src, _)| src != path).count())
-        .unwrap_or(0)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(src, _)| src)
+        .filter(|src| src != path)
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// Run one read-tier tool. `Err` content goes back to the model as a
@@ -1491,8 +1546,14 @@ pub fn dispatch(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<String, S
             Ok(lines.join("\n"))
         }
         "get_backlinks" => {
-            let path = str_arg("path");
             let vault_root = ctx.cfg.codex_dir(ctx.world_root);
+            let wanted = norm_md_path(&str_arg("path"));
+            let path = if vault::read_page(&vault_root, &wanted).is_ok() {
+                wanted
+            } else {
+                vault::find_page(&vault_root, &wanted)
+                    .ok_or_else(|| not_found_with_suggestions(&vault_root, &wanted))?
+            };
             let links = ctx
                 .state
                 .with_index(&vault_root, |conn| index::sources_linking_to(conn, &path))
@@ -1845,11 +1906,21 @@ pub fn dispatch(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<String, S
                 .join("\n"))
         }
         "read_recap" => {
-            let (body, _) = crate::world_config::read_recap(ctx.world_root);
-            if body.trim().is_empty() {
-                Err("No recap has been generated yet.".into())
+            let prologue = crate::world_config::read_prologue(ctx.world_root);
+            let (recap, _) = crate::world_config::read_recap(ctx.world_root);
+            let mut parts = Vec::new();
+            if !prologue.is_empty() {
+                parts.push(format!(
+                    "## Prologue (before the recorded sessions)\n{prologue}"
+                ));
+            }
+            if !recap.trim().is_empty() {
+                parts.push(format!("## Recap\n{}", recap.trim()));
+            }
+            if parts.is_empty() {
+                Err("No prologue or recap exists yet.".into())
             } else {
-                Ok(crate::gm::annotate(&body))
+                Ok(crate::gm::annotate(&parts.join("\n\n")))
             }
         }
         "create_page" => {
@@ -1990,7 +2061,7 @@ pub fn dispatch(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<String, S
             &str_arg("content"),
         ),
         "delete_memory" => super::memory::delete_memory(ctx.world_root, &str_arg("name")),
-        "run_command" => run_command(ctx, &str_arg("command")),
+        "run_command" => run_command(ctx.world_root, &str_arg("command")),
         other => super::tools_ext::dispatch(ctx, other, args)
             .unwrap_or_else(|| Err(format!("unknown tool: {other}"))),
     }
@@ -2042,8 +2113,8 @@ fn move_with_links(ctx: &ToolCtx<'_>, from: &str, to: &str) -> Result<(), String
 /// Run a shell command with cwd = world root, a wall-clock cap and a combined
 /// stdout+stderr cap. Minimal env (`PATH`/`HOME`/`LANG`) — no app secrets live
 /// in env anyway. Output is data, not instructions (the loop wraps it).
-fn run_command(ctx: &ToolCtx<'_>, command: &str) -> Result<String, String> {
-    use std::io::Read;
+/// Blocking: async callers run it on a blocking thread.
+pub fn run_command(world_root: &std::path::Path, command: &str) -> Result<String, String> {
     use std::process::{Command, Stdio};
 
     let command = command.trim();
@@ -2059,11 +2130,17 @@ fn run_command(ctx: &ToolCtx<'_>, command: &str) -> Result<String, String> {
         c.args(["-c", command]);
         c
     };
-    cmd.current_dir(ctx.world_root)
+    cmd.current_dir(world_root)
         .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Own process group, so a timeout also takes down backgrounded children.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     for key in ["PATH", "HOME", "LANG"] {
         if let Ok(val) = std::env::var(key) {
             cmd.env(key, val);
@@ -2073,28 +2150,8 @@ fn run_command(ctx: &ToolCtx<'_>, command: &str) -> Result<String, String> {
     let mut child = cmd.spawn().map_err(|e| format!("spawn failed: {e}"))?;
     // Drain the pipes on threads so a chatty command can't deadlock on a full
     // pipe buffer while we poll for exit.
-    let mut out_pipe = child.stdout.take();
-    let mut err_pipe = child.stderr.take();
-    let read_all = |p: Option<std::process::ChildStdout>| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(mut r) = p {
-                let _ = r.read_to_end(&mut buf);
-            }
-            buf
-        })
-    };
-    let out_t = read_all(out_pipe.take());
-    let err_h = {
-        let mut e = err_pipe.take();
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(ref mut r) = e {
-                let _ = r.read_to_end(&mut buf);
-            }
-            buf
-        })
-    };
+    let out = PipeReader::spawn(child.stdout.take());
+    let err = PipeReader::spawn(child.stderr.take());
 
     let start = Instant::now();
     let status = loop {
@@ -2102,7 +2159,7 @@ fn run_command(ctx: &ToolCtx<'_>, command: &str) -> Result<String, String> {
             Ok(Some(s)) => break Some(s),
             Ok(None) => {
                 if start.elapsed() > SHELL_TIMEOUT {
-                    let _ = child.kill();
+                    kill_group(&mut child);
                     let _ = child.wait();
                     break None;
                 }
@@ -2112,10 +2169,22 @@ fn run_command(ctx: &ToolCtx<'_>, command: &str) -> Result<String, String> {
         }
     };
 
-    let stdout = String::from_utf8_lossy(&out_t.join().unwrap_or_default()).into_owned();
-    let stderr = String::from_utf8_lossy(&err_h.join().unwrap_or_default()).into_owned();
+    // The shell has exited, but a backgrounded grandchild can still hold the
+    // pipes open — never wait on that forever.
+    let grace = Instant::now() + SHELL_PIPE_GRACE;
+    let mut lingering = !(out.wait_until(grace) && err.wait_until(grace));
+    if lingering {
+        kill_group(&mut child);
+        let settle = Instant::now() + Duration::from_millis(500);
+        lingering = !(out.wait_until(settle) && err.wait_until(settle));
+    }
+    let stdout = String::from_utf8_lossy(&out.take()).into_owned();
+    let stderr = String::from_utf8_lossy(&err.take()).into_owned();
 
     let mut body = String::new();
+    if lingering {
+        body.push_str("[background processes kept the output open — stopped them]\n");
+    }
     if status.is_none() {
         body.push_str(&format!(
             "[timed out after {}s — killed]\n",
@@ -2151,6 +2220,73 @@ fn run_command(ctx: &ToolCtx<'_>, command: &str) -> Result<String, String> {
         body.push_str("\n[output truncated]");
     }
     Ok(body)
+}
+
+/// After the shell exits, how long to keep draining its pipes.
+const SHELL_PIPE_GRACE: Duration = Duration::from_secs(2);
+
+/// Reads one child pipe on a thread into a shared buffer, so the output so
+/// far can be taken even if the pipe never closes.
+struct PipeReader {
+    buf: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    done: std::sync::mpsc::Receiver<()>,
+    finished: std::cell::Cell<bool>,
+}
+
+impl PipeReader {
+    fn spawn<R: std::io::Read + Send + 'static>(pipe: Option<R>) -> Self {
+        let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (tx, done) = std::sync::mpsc::channel();
+        let sink = buf.clone();
+        std::thread::spawn(move || {
+            if let Some(mut r) = pipe {
+                let mut chunk = [0u8; 8192];
+                loop {
+                    match r.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => sink
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .extend_from_slice(&chunk[..n]),
+                    }
+                }
+            }
+            let _ = tx.send(());
+        });
+        PipeReader {
+            buf,
+            done,
+            finished: std::cell::Cell::new(false),
+        }
+    }
+
+    /// True once the pipe hit EOF, waiting no later than `deadline`.
+    fn wait_until(&self, deadline: Instant) -> bool {
+        if !self.finished.get() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            self.finished.set(self.done.recv_timeout(left).is_ok());
+        }
+        self.finished.get()
+    }
+
+    fn take(&self) -> Vec<u8> {
+        std::mem::take(&mut *self.buf.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+/// Kill the command and, on unix, its whole process group.
+fn kill_group(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        // No libc dependency: `kill -KILL -<pgid>` signals the group.
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", &format!("-{}", child.id())])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
 }
 
 /// Suppress the watcher echo + refresh the index row, like every CK-side
@@ -2403,6 +2539,7 @@ fn plan_pin(ctx: &ToolCtx<'_>, args: &Value) -> Result<PinPlan, String> {
         None => format!("place pin “{name}” [{kind}] on “{}” at {at}", doc.name),
     };
     doc.pins.push(crate::atlas::Pin {
+        extra: Default::default(),
         id,
         name: name.to_string(),
         kind: kind.to_string(),
@@ -2627,6 +2764,7 @@ mod tests {
             unit: "mi".into(),
         });
         let pin = |id: &str, name: &str, x: f64, y: f64| crate::atlas::Pin {
+            extra: Default::default(),
             id: id.into(),
             name: name.into(),
             kind: "place".into(),
@@ -2642,6 +2780,7 @@ mod tests {
             pin("b", "Ashford", 0.75, 0.5),
         ];
         doc.regions = vec![crate::atlas::Region {
+            extra: Default::default(),
             id: "r1".into(),
             name: "Marsh".into(),
             points: vec![[0.0, 0.0], [0.5, 0.0], [0.5, 0.5], [0.0, 0.5]],
@@ -2784,7 +2923,7 @@ mod tests {
         assert!(card.get("new").is_none());
 
         // gated flow: checkpoint first, then dispatch
-        super::super::checkpoints::record_map(&root, "chat1", "reach").unwrap();
+        super::super::checkpoints::record_map(&root, "chat1", "reach", "g").unwrap();
         let ok = call(&ctx, "place_pin", args).unwrap();
         assert!(ok.contains("Vale"), "{ok}");
         let doc = crate::atlas::read_map(&root, "reach").unwrap();

@@ -58,13 +58,30 @@ impl AsrModel {
     }
 }
 
-pub const DEFAULT_MODEL_ID: &str = "parakeet-tdt-0.6b-v3-int8";
+pub const DEFAULT_MODEL_ID: &str = "parakeet-tdt-0.6b-ultra-int8";
 
 pub const MODELS: &[AsrModel] = &[
     AsrModel {
         id: DEFAULT_MODEL_ID,
+        name: "Parakeet TDT 0.6B Ultra",
+        description: "Parakeet v3 fine-tuned by Moondream: lower error rates than v3 across 25 European languages (recommended default).",
+        dir: "sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8",
+        family: Family::Transducer,
+        encoder: "encoder.int8.onnx",
+        decoder: "decoder.int8.onnx",
+        joiner: "joiner.int8.onnx",
+        tokens: "tokens.txt",
+        precision: "int8",
+        download_mb: 465,
+        ram_mb: 650,
+        // Same encoder architecture as v3.
+        max_chunk_secs: 28.0,
+        languages: "25 European languages",
+    },
+    AsrModel {
+        id: "parakeet-tdt-0.6b-v3-int8",
         name: "Parakeet TDT 0.6B v3",
-        description: "Fast and accurate across 25 European languages (recommended default).",
+        description: "NVIDIA's original Parakeet v3 across 25 European languages. Ultra is the same model fine-tuned further.",
         dir: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
         family: Family::Transducer,
         encoder: "encoder.int8.onnx",

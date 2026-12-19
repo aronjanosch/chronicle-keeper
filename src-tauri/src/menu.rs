@@ -58,7 +58,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
             Some("CmdOrCtrl+Shift+J"),
         )?)
         .separator()
-        .item(&mi("import", "Import Notes…", None)?)
+        .item(&mi("import", "Import Notes with AI…", None)?)
         .item(&mi("export-world", "Export World…", None)?)
         .separator()
         .item(&mi("go-library", "All Worlds", None)?)

@@ -4,7 +4,6 @@
 //! surfaced only when complete.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -282,15 +281,19 @@ fn openai_style_body(
                 })
             })
             .collect();
-        // GPT-5.6 (sol/terra/luna) rejects chat/completions when function
-        // tools ride with any reasoning_effort other than "none" — and the
-        // family reasons by default, so the 400 fires even when the key is
+        // GPT-5.6 (sol/terra/luna) and gpt-6-luna reject chat/completions when
+        // function tools ride with any reasoning_effort other than "none" —
+        // and they reason by default, so the 400 fires even when the key is
         // never sent. Pinning "none" keeps tools working (issue #15).
-        if !ollama && model.starts_with("gpt-5.6") {
+        if !ollama && pins_reasoning_effort_none(model) {
             body["reasoning_effort"] = json!("none");
         }
     }
     body
+}
+
+fn pins_reasoning_effort_none(model: &str) -> bool {
+    model.starts_with("gpt-5.6") || model.starts_with("gpt-6-luna")
 }
 
 // ---- stream assembly ----
@@ -628,10 +631,12 @@ async fn agent_turn_once<F: FnMut(AgentDelta)>(
     tools: &[ToolDef],
     mut on_delta: F,
 ) -> Result<AssistantTurn, LlmError> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(resolved.timeout))
-        .build()
-        .map_err(|e| LlmError(e.to_string()))?;
+    let ctx = super::ErrCtx {
+        provider: &resolved.provider,
+        api_base: &resolved.api_base,
+        timeout_secs: resolved.timeout,
+    };
+    let client = super::streaming_client(resolved.timeout)?;
 
     let req = match resolved.transport {
         Transport::Ollama => {
@@ -683,13 +688,13 @@ async fn agent_turn_once<F: FnMut(AgentDelta)>(
         }
     };
 
-    let resp = super::send_retrying(req, resolved.retries).await?;
+    let resp = super::send_retrying(req, resolved.retries, ctx).await?;
 
     let mut state = StreamState::default();
     let mut stream = resp.bytes_stream();
     let mut buf: Vec<u8> = Vec::new();
     'outer: while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| LlmError(e.to_string()))?;
+        let chunk = chunk.map_err(|e| ctx.transport(&e))?;
         buf.extend_from_slice(&chunk);
         while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
             let line: Vec<u8> = buf.drain(..=pos).collect();
@@ -871,6 +876,15 @@ mod tests {
         assert!(body.get("reasoning_effort").is_none());
         // Ollama never gets the key (rejects unknown fields).
         let body = openai_style_body(&sample_msgs(), &tool_defs(), "gpt-5.6-luna", false, true);
+        assert!(body.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn gpt6_luna_tools_pin_reasoning_effort_none() {
+        let body = openai_style_body(&sample_msgs(), &tool_defs(), "gpt-6-luna", true, false);
+        assert_eq!(body["reasoning_effort"], "none");
+        // sol/astra reject "none" outright, so they must not get the pin.
+        let body = openai_style_body(&sample_msgs(), &tool_defs(), "gpt-6.2-sol", true, false);
         assert!(body.get("reasoning_effort").is_none());
     }
 

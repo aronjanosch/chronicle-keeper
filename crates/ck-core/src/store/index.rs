@@ -232,6 +232,10 @@ fn scan_body(
                 }
             }
         }
+        // `[[name]]` inside an inline code span is an example, not a link —
+        // the renderer leaves it alone too.
+        let masked = mask_code_spans(line);
+        let line = masked.as_str();
         let bytes = line.as_bytes();
         let mut i = 0;
         while let Some(start) = line[i..].find("[[").map(|p| p + i) {
@@ -270,6 +274,48 @@ fn scan_body(
             }
         }
     }
+}
+
+/// Blank out inline code spans (`` `x` ``, ``` ``x`` ```), keeping byte
+/// offsets: each masked char becomes as many spaces as it has bytes. An
+/// unclosed backtick run is literal text, as in CommonMark.
+fn mask_code_spans(line: &str) -> String {
+    if !line.contains('`') {
+        return line.to_string();
+    }
+    let b = line.as_bytes();
+    let mut out = b.to_vec();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'`' {
+            i += 1;
+            continue;
+        }
+        let run = b[i..].iter().take_while(|&&c| c == b'`').count();
+        let open_end = i + run;
+        let mut j = open_end;
+        let mut close = None;
+        while j < b.len() {
+            if b[j] == b'`' {
+                let r = b[j..].iter().take_while(|&&c| c == b'`').count();
+                if r == run {
+                    close = Some(j);
+                    break;
+                }
+                j += r;
+            } else {
+                j += 1;
+            }
+        }
+        match close {
+            Some(c) => {
+                out[open_end..c].fill(b' ');
+                i = c + run;
+            }
+            None => i = open_end,
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| line.to_string())
 }
 
 fn rel_of(vault_root: &Path, abs: &Path) -> String {
@@ -756,6 +802,25 @@ fn prop_matches(fm: &serde_json::Value, f: &PropFilter) -> bool {
     }
 }
 
+/// HTML-escape an FTS snippet, mapping the `char(1)`/`char(2)` match markers
+/// to `<b>`/`</b>`. Raw markdown can hold markup, so nothing passes unescaped.
+fn escape_snippet(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            '\u{1}' => out.push_str("<b>"),
+            '\u{2}' => out.push_str("</b>"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 pub fn search_faceted(
     conn: &Connection,
     q: &str,
@@ -783,7 +848,7 @@ pub fn search_faceted(
             .join(" ");
         binds.push(Box::new(fts_query));
         sql = String::from(
-            "SELECT p.path, p.title, p.kind, p.summary, snippet(pages_fts, 3, '<b>', '</b>', '…', 12), \
+            "SELECT p.path, p.title, p.kind, p.summary, snippet(pages_fts, 3, char(1), char(2), '…', 12), \
              COALESCE(p.frontmatter, '{}') \
              FROM pages_fts f JOIN pages p ON p.path = f.path \
              WHERE pages_fts MATCH ?1",
@@ -886,14 +951,10 @@ pub fn search_faceted(
     })?;
     let mut hits = Vec::new();
     for (mut hit, fm_json) in rows.filter_map(Result::ok) {
-        if q.is_empty() {
-            // the client renders snippets as HTML; a summary is plain text
-            hit.snippet = hit
-                .snippet
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;");
-        }
+        // The client renders snippets as HTML. Page bodies and summaries are
+        // untrusted text, so escape everything and only then turn the FTS
+        // match sentinels into <b> tags.
+        hit.snippet = escape_snippet(&hit.snippet);
         if !facets.props.is_empty() {
             let fm: serde_json::Value = serde_json::from_str(&fm_json).unwrap_or_default();
             if !facets.props.iter().all(|f| prop_matches(&fm, f)) {
@@ -1654,6 +1715,19 @@ mod tests {
     }
 
     #[test]
+    fn links_inside_inline_code_are_not_links() {
+        let (mut h, mut l, mut m) = (Vec::new(), Vec::new(), Vec::new());
+        scan_body(
+            "Every `[[name]]` is a link, ``a `[[x]]` b``, but [[Real]] is. Ünïcode `ä[[y]]` [[Zwei]] `open [[Three]]",
+            &mut h,
+            &mut l,
+            &mut m,
+        );
+        let names: Vec<_> = l.iter().map(|x| x.link_text.as_str()).collect();
+        assert_eq!(names, ["Real", "Zwei", "Three"]);
+    }
+
+    #[test]
     fn heading_links_need_anchor() {
         let dir = tmp_vault("heading");
         write(&dir, "A.md", "[[B#Real]] and [[B#Fake]]\n");
@@ -1685,6 +1759,25 @@ mod tests {
         assert!(search(&conn, "\"weird:[query]").unwrap().is_empty()); // no syntax error
         let tags = tag_counts(&conn).unwrap();
         assert_eq!(tags.len(), 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn search_snippet_escapes_page_markup() {
+        let dir = tmp_vault("snippet-xss");
+        write(
+            &dir,
+            "Trap.md",
+            "The dragon <img src=x onerror=alert(1)> sleeps here.\n",
+        );
+        let conn = open_index(&dir).unwrap();
+        rebuild(&conn, &dir).unwrap();
+        let hits = search(&conn, "dragon").unwrap();
+        assert_eq!(hits.len(), 1);
+        let snip = &hits[0].snippet;
+        assert!(!snip.contains("<img"), "unescaped markup in {snip}");
+        assert!(snip.contains("&lt;img"), "{snip}");
+        assert!(snip.contains("<b>dragon</b>"), "{snip}");
         std::fs::remove_dir_all(&dir).ok();
     }
 

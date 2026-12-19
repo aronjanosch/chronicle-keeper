@@ -180,6 +180,7 @@ pub async fn timeline(
         state
             .with_db(|conn| crate::store::sessions::world_dated_session_rows(conn, &campaign_id))?,
     );
+    let unreadable = crate::timeline::unreadable_dates(&rows, &cfg.calendar);
     let mut events = crate::timeline::world_events(rows, &cfg.calendar);
     let (meta, relations) = state.with_index(&root, |conn| {
         let meta = index::page_meta(conn)?;
@@ -209,6 +210,7 @@ pub async fn timeline(
     }
     Ok(Json(json!({
         "events": events,
+        "unreadable": unreadable,
         "calendar": { "months": cfg.calendar.months, "eras": cfg.calendar.eras },
     })))
 }

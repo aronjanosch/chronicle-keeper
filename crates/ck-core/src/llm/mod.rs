@@ -78,17 +78,16 @@ pub static REGISTRY: &[Provider] = &[
         name: "OpenAI",
         needs_key: true,
         default_api_base: Some("https://api.openai.com/v1"),
+        // Only gpt-6-luna can call the Keeper's tools over chat/completions
+        // (with reasoning_effort "none"); terra/sol/astra require the
+        // Responses API for tools, so the Keeper falls back to grounded mode.
         models: &[
-            "gpt-4.1",
-            "gpt-4.1-mini",
-            "gpt-4.1-nano",
-            "gpt-4o",
-            "gpt-4o-mini",
-            "o3",
-            "o3-mini",
-            "o4-mini",
+            "gpt-6-luna",
+            "gpt-6.1-terra",
+            "gpt-6.2-sol",
+            "gpt-6.2-astra",
         ],
-        default_model: "gpt-4.1-mini",
+        default_model: "gpt-6-luna",
         transport: Transport::OpenAiCompat,
     },
     Provider {
@@ -97,11 +96,13 @@ pub static REGISTRY: &[Provider] = &[
         needs_key: true,
         default_api_base: Some("https://api.anthropic.com"),
         models: &[
+            "claude-sonnet-5-5",
+            "claude-opus-5-5",
+            "claude-haiku-5-5",
+            "claude-fable-5-2",
             "claude-opus-4-8",
-            "claude-sonnet-4-6",
-            "claude-haiku-4-5-20251001",
         ],
-        default_model: "claude-sonnet-4-6",
+        default_model: "claude-sonnet-5-5",
         transport: Transport::Anthropic,
     },
     Provider {
@@ -122,12 +123,12 @@ pub static REGISTRY: &[Provider] = &[
         needs_key: true,
         default_api_base: Some("https://generativelanguage.googleapis.com/v1beta/openai"),
         models: &[
-            "gemini-2.5-flash",
-            "gemini-2.5-pro",
-            "gemini-2.0-flash",
-            "gemini-2.0-flash-lite",
+            "gemini-4-neon",
+            "gemini-4-carbon",
+            "gemini-4-hydrogen",
+            "gemini-3.5-flash-lite",
         ],
-        default_model: "gemini-2.5-flash",
+        default_model: "gemini-4-neon",
         transport: Transport::OpenAiCompat,
     },
     Provider {
@@ -135,8 +136,8 @@ pub static REGISTRY: &[Provider] = &[
         name: "MiniMax",
         needs_key: true,
         default_api_base: Some("https://api.minimax.io/v1"),
-        models: &["MiniMax-M1", "MiniMax-Text-01"],
-        default_model: "MiniMax-M1",
+        models: &["MiniMax-M4", "MiniMax-M3.1-Flash"],
+        default_model: "MiniMax-M4",
         transport: Transport::OpenAiCompat,
     },
     Provider {
@@ -144,13 +145,8 @@ pub static REGISTRY: &[Provider] = &[
         name: "Groq",
         needs_key: true,
         default_api_base: Some("https://api.groq.com/openai/v1"),
-        models: &[
-            "llama-3.3-70b-versatile",
-            "llama-3.1-8b-instant",
-            "gemma2-9b-it",
-            "mixtral-8x7b-32768",
-        ],
-        default_model: "llama-3.3-70b-versatile",
+        models: &["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
+        default_model: "openai/gpt-oss-120b",
         transport: Transport::OpenAiCompat,
     },
     Provider {
@@ -158,13 +154,8 @@ pub static REGISTRY: &[Provider] = &[
         name: "Mistral",
         needs_key: true,
         default_api_base: Some("https://api.mistral.ai/v1"),
-        models: &[
-            "mistral-large-latest",
-            "mistral-small-latest",
-            "mistral-medium-latest",
-            "codestral-latest",
-        ],
-        default_model: "mistral-large-latest",
+        models: &["mistral-large-4-0", "mistral-small-latest"],
+        default_model: "mistral-large-4-0",
         transport: Transport::OpenAiCompat,
     },
     Provider {
@@ -172,8 +163,8 @@ pub static REGISTRY: &[Provider] = &[
         name: "DeepSeek",
         needs_key: true,
         default_api_base: Some("https://api.deepseek.com/v1"),
-        models: &["deepseek-chat", "deepseek-reasoner"],
-        default_model: "deepseek-chat",
+        models: &["deepseek-flash", "deepseek-v4-pro"],
+        default_model: "deepseek-flash",
         transport: Transport::OpenAiCompat,
     },
     Provider {
@@ -181,12 +172,16 @@ pub static REGISTRY: &[Provider] = &[
         name: "Together AI",
         needs_key: true,
         default_api_base: Some("https://api.together.xyz/v1"),
+        // Qwen ids on Together are passthrough models that need zero data
+        // retention off and streaming, so none are suggested here.
         models: &[
-            "meta-llama/Llama-3.3-70B-Instruct-Turbo",
-            "Qwen/Qwen2.5-72B-Instruct-Turbo",
-            "mistralai/Mixtral-8x7B-Instruct-v0.1",
+            "zai-org/GLM-5.3-Flash",
+            "deepseek-ai/DeepSeek-V4.1-Flash",
+            "MiniMaxAI/MiniMax-M3.1-Flash",
+            "zai-org/GLM-5.3",
+            "moonshotai/Kimi-K3.1-Pro",
         ],
-        default_model: "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+        default_model: "zai-org/GLM-5.3-Flash",
         transport: Transport::OpenAiCompat,
     },
     Provider {
@@ -313,6 +308,7 @@ impl Resolved {
     /// A one-shot chat request against this target. Callers only supply the prompt.
     pub fn chat_req<'a>(&'a self, prompt: &'a str) -> ChatRequest<'a> {
         ChatRequest {
+            provider: &self.provider,
             transport: self.transport,
             api_base: &self.api_base,
             api_key: &self.api_key,
@@ -325,6 +321,19 @@ impl Resolved {
     }
 }
 
+/// Per-call overrides for [`resolve_with`]. An empty string counts as unset.
+#[derive(Default, Clone, Copy)]
+pub struct ResolveOpts<'a> {
+    pub provider: Option<&'a str>,
+    pub model: Option<&'a str>,
+    pub api_base: Option<&'a str>,
+    /// A key typed but not yet saved (the provider dialog's Test button).
+    pub api_key: Option<&'a str>,
+    /// Endpoint-only callers (ping, model listing, pulls) never generate, so a
+    /// provider without a chosen model is still a valid target for them.
+    pub model_optional: bool,
+}
+
 /// Resolve provider/model/base/timeout for a call, layering per-request overrides
 /// over the saved provider key over config defaults. Shared by summarization,
 /// recap, and codex import so they all pick the same target the same way.
@@ -335,6 +344,30 @@ pub fn resolve(
     model_override: Option<&str>,
     base_override: Option<&str>,
 ) -> AppResult<Resolved> {
+    resolve_with(
+        conn,
+        cfg,
+        ResolveOpts {
+            provider: provider_override,
+            model: model_override,
+            api_base: base_override,
+            ..Default::default()
+        },
+    )
+}
+
+pub fn resolve_with(
+    conn: &Connection,
+    cfg: &HashMap<String, String>,
+    opts: ResolveOpts<'_>,
+) -> AppResult<Resolved> {
+    let ResolveOpts {
+        provider: provider_override,
+        model: model_override,
+        api_base: base_override,
+        api_key: key_override,
+        model_optional,
+    } = opts;
     let provider = provider_override
         .map(str::to_string)
         .unwrap_or_else(|| {
@@ -347,7 +380,11 @@ pub fn resolve(
         .ok_or_else(|| AppError::BadRequest(format!("Unknown provider: {provider}")))?;
     let saved = get_key(conn, &provider)?.unwrap_or_default();
 
-    let api_key = saved.api_key.clone();
+    let api_key = key_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| saved.api_key.clone());
     if p.needs_key && api_key.is_empty() {
         return Err(AppError::BadRequest(format!(
             "No API key saved for {}. Add it in Settings → LLM providers.",
@@ -374,6 +411,14 @@ pub fn resolve(
         .filter(|s| !s.is_empty())
         .or_else(|| Some(saved.default_model.clone()).filter(|s| !s.is_empty()))
         .unwrap_or_else(|| p.default_model.to_string());
+    // Providers without a sensible default (Ollama Cloud, OpenRouter) would
+    // otherwise send `model: ""` and get an opaque 400 back.
+    if model.trim().is_empty() && !model_optional {
+        return Err(AppError::BadRequest(format!(
+            "Pick a model for {} in Settings → LLM providers.",
+            p.name
+        )));
+    }
 
     let timeout_key = if p.transport == Transport::Ollama {
         "ollama_timeout_seconds"
@@ -433,7 +478,124 @@ fn fit_num_ctx(prompt_chars: usize, max: u32) -> u32 {
 #[error("{0}")]
 pub struct LlmError(pub String);
 
+/// Where a request was headed, so a failure can name the provider and address
+/// instead of leaking reqwest's "error sending request for url (…)".
+#[derive(Clone, Copy)]
+pub(crate) struct ErrCtx<'a> {
+    pub provider: &'a str,
+    pub api_base: &'a str,
+    pub timeout_secs: u64,
+}
+
+impl ErrCtx<'_> {
+    fn name(&self) -> &str {
+        get(self.provider).map(|p| p.name).unwrap_or(self.provider)
+    }
+
+    fn base(&self) -> &str {
+        if self.api_base.is_empty() {
+            get(self.provider)
+                .and_then(|p| p.default_api_base)
+                .unwrap_or("")
+        } else {
+            self.api_base
+        }
+    }
+
+    /// A request that never produced a response (refused, DNS, timeout, reset).
+    pub(crate) fn transport(&self, e: &reqwest::Error) -> LlmError {
+        let raw = e.to_string();
+        LlmError(if e.is_connect() {
+            self.unreachable()
+        } else if e.is_timeout() {
+            self.timed_out()
+        } else {
+            raw
+        })
+    }
+
+    fn unreachable(&self) -> String {
+        let base = self.base();
+        if self.provider == "ollama" {
+            format!(
+                "Ollama isn't reachable at {base}. Start Ollama (install it from ollama.com), \
+                 or check the address in Settings → LLM providers."
+            )
+        } else {
+            format!(
+                "Can't reach {} at {base}. Check your internet connection and the API base \
+                 in Settings → LLM providers.",
+                self.name()
+            )
+        }
+    }
+
+    fn timed_out(&self) -> String {
+        let key = match get(self.provider).map(|p| p.transport) {
+            Some(Transport::Ollama) => "ollama_timeout_seconds",
+            _ => "litellm_timeout_seconds",
+        };
+        format!(
+            "{} didn't respond within {} seconds. Try a smaller or faster model, or raise \
+             the {key} setting.",
+            self.name(),
+            self.timeout_secs
+        )
+    }
+
+    /// A non-2xx response. Auth and rate-limit failures get a plain instruction;
+    /// everything else keeps "HTTP <status>: <body>" so `friendly_llm_error` can
+    /// still recognise provider bodies such as Ollama's "model 'x' not found".
+    pub(crate) fn status(&self, status: reqwest::StatusCode, body: &str) -> LlmError {
+        let body = body.trim();
+        LlmError(match status.as_u16() {
+            401 | 403 => format!(
+                "The API key for {} was rejected — check it in Settings → LLM providers.",
+                self.name()
+            ),
+            429 => format!(
+                "{} is rate-limiting requests (HTTP 429) and retries ran out. Wait a moment \
+                 and try again, or check your plan's quota. Provider said: {}",
+                self.name(),
+                provider_message(body)
+            ),
+            _ => format!("HTTP {status}: {body}"),
+        })
+    }
+}
+
+/// The human part of a provider error body: `error.message` (OpenAI/Anthropic),
+/// a bare `error` string (Ollama), else the body itself, capped.
+fn provider_message(body: &str) -> String {
+    let from_json = serde_json::from_str::<Value>(body).ok().and_then(|v| {
+        let e = v.get("error")?;
+        e.get("message")
+            .and_then(Value::as_str)
+            .or_else(|| e.as_str())
+            .map(str::to_string)
+    });
+    let msg = from_json.unwrap_or_else(|| body.to_string());
+    if msg.chars().count() > 300 {
+        format!("{}…", msg.chars().take(300).collect::<String>())
+    } else {
+        msg
+    }
+}
+
+/// Client for streamed responses. A total `.timeout()` would cut a long but
+/// healthy generation off mid-stream, so bound the connect and each read
+/// instead: the stream may run as long as tokens keep arriving.
+fn streaming_client(timeout_secs: u64) -> Result<reqwest::Client, LlmError> {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(timeout_secs.min(30)))
+        .read_timeout(Duration::from_secs(timeout_secs))
+        .build()
+        .map_err(|e| LlmError(e.to_string()))
+}
+
 pub struct ChatRequest<'a> {
+    /// Registry id; only used to name the provider in error messages.
+    pub provider: &'a str,
     pub transport: Transport,
     pub api_base: &'a str,
     pub api_key: &'a str,
@@ -491,6 +653,7 @@ pub async fn chat(req: &ChatRequest<'_>, json_mode: bool) -> Result<String, LlmE
 
 async fn chat_once(req: &ChatRequest<'_>, json_mode: bool) -> Result<String, LlmError> {
     let ChatRequest {
+        provider,
         transport,
         api_base,
         api_key,
@@ -500,6 +663,11 @@ async fn chat_once(req: &ChatRequest<'_>, json_mode: bool) -> Result<String, Llm
         num_ctx_max,
         retries,
     } = req;
+    let ctx = ErrCtx {
+        provider,
+        api_base,
+        timeout_secs: *timeout_secs,
+    };
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(*timeout_secs))
         .build()
@@ -543,8 +711,8 @@ async fn chat_once(req: &ChatRequest<'_>, json_mode: bool) -> Result<String, Llm
             if !api_key.is_empty() {
                 req = req.bearer_auth(api_key);
             }
-            let resp = send_retrying(req, *retries).await?;
-            let v: Value = resp.json().await.map_err(|e| LlmError(e.to_string()))?;
+            let resp = send_retrying(req, *retries, ctx).await?;
+            let v: Value = resp.json().await.map_err(|e| ctx.transport(&e))?;
             let prompt_eval_count = v.get("prompt_eval_count").and_then(Value::as_u64);
             let eval_count = v.get("eval_count").and_then(Value::as_u64);
             let done_reason = v.get("done_reason").and_then(Value::as_str);
@@ -583,8 +751,8 @@ async fn chat_once(req: &ChatRequest<'_>, json_mode: bool) -> Result<String, Llm
             if !api_key.is_empty() {
                 req = req.bearer_auth(api_key);
             }
-            let resp = send_retrying(req, *retries).await?;
-            let v: Value = resp.json().await.map_err(|e| LlmError(e.to_string()))?;
+            let resp = send_retrying(req, *retries, ctx).await?;
+            let v: Value = resp.json().await.map_err(|e| ctx.transport(&e))?;
             Ok(extract_openai_content(&v))
         }
         Transport::Anthropic => {
@@ -613,8 +781,8 @@ async fn chat_once(req: &ChatRequest<'_>, json_mode: bool) -> Result<String, Llm
                 .header("x-api-key", *api_key)
                 .header("anthropic-version", "2023-06-01")
                 .json(&body);
-            let resp = send_retrying(req, *retries).await?;
-            let v: Value = resp.json().await.map_err(|e| LlmError(e.to_string()))?;
+            let resp = send_retrying(req, *retries, ctx).await?;
+            let v: Value = resp.json().await.map_err(|e| ctx.transport(&e))?;
             Ok(extract_anthropic_content(&v))
         }
         Transport::Unsupported => Err(LlmError(
@@ -642,6 +810,9 @@ fn parse_stream_line(transport: Transport, line: &str) -> Result<LineOutcome, Ll
             let Ok(v) = serde_json::from_str::<Value>(line) else {
                 return Ok(none);
             };
+            if let Some(err) = v.get("error").and_then(Value::as_str) {
+                return Err(LlmError(err.to_string()));
+            }
             let token = v
                 .get("message")
                 .and_then(|m| m.get("content"))
@@ -721,6 +892,7 @@ pub async fn chat_stream<F: FnMut(&str)>(
     mut on_token: F,
 ) -> Result<String, LlmError> {
     let ChatRequest {
+        provider,
         transport,
         api_base,
         api_key,
@@ -736,10 +908,12 @@ pub async fn chat_stream<F: FnMut(&str)>(
         ));
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(*timeout_secs))
-        .build()
-        .map_err(|e| LlmError(e.to_string()))?;
+    let ctx = ErrCtx {
+        provider,
+        api_base,
+        timeout_secs: *timeout_secs,
+    };
+    let client = streaming_client(*timeout_secs)?;
 
     // Build the per-transport streaming request.
     let is_local_ollama =
@@ -809,7 +983,7 @@ pub async fn chat_stream<F: FnMut(&str)>(
         Transport::Unsupported => unreachable!(),
     };
 
-    let resp = send_retrying(req, *retries).await?;
+    let resp = send_retrying(req, *retries, ctx).await?;
 
     let mut stream = resp.bytes_stream();
     // Chunks split anywhere, so buffer raw bytes and only decode a line once it's
@@ -818,7 +992,7 @@ pub async fn chat_stream<F: FnMut(&str)>(
     let mut buf: Vec<u8> = Vec::new();
     let mut full = String::new();
     'outer: while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| LlmError(e.to_string()))?;
+        let chunk = chunk.map_err(|e| ctx.transport(&e))?;
         buf.extend_from_slice(&chunk);
         while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
             let line: Vec<u8> = buf.drain(..=pos).collect();
@@ -833,6 +1007,9 @@ pub async fn chat_stream<F: FnMut(&str)>(
                 on_token(&tok);
             }
             if outcome.done {
+                if let Some(n) = num_ctx {
+                    warn_if_context_full(line, n);
+                }
                 break 'outer;
             }
         }
@@ -840,41 +1017,44 @@ pub async fn chat_stream<F: FnMut(&str)>(
     Ok(full.trim().to_string())
 }
 
+/// Ollama's final stream line reports how many prompt tokens it actually read.
+/// Reaching the window means the front of the transcript was silently dropped.
+fn warn_if_context_full(final_line: &str, num_ctx: u32) {
+    let Some(sent) = serde_json::from_str::<Value>(final_line)
+        .ok()
+        .and_then(|v| v.get("prompt_eval_count").and_then(Value::as_u64))
+    else {
+        return;
+    };
+    if sent >= u64::from(num_ctx) {
+        tracing::warn!(
+            prompt_eval_count = sent,
+            num_ctx,
+            "prompt hit the context ceiling — transcript truncated; raise ollama_num_ctx_max if VRAM allows"
+        );
+    }
+}
+
 /// Cheap reachability probe. For Ollama we hit `/api/tags` (instant, no model
 /// load or generation). Other transports have no keyless probe, so we report
 /// reachable and lean on the saved-key check instead.
 pub async fn ping(
+    provider: &str,
     transport: Transport,
     api_base: &str,
     api_key: &str,
     timeout_secs: u64,
 ) -> Result<(), LlmError> {
-    if transport != Transport::Ollama {
-        return Ok(());
-    }
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(timeout_secs))
-        .build()
-        .map_err(|e| LlmError(e.to_string()))?;
-    let base = if api_base.is_empty() {
-        "http://localhost:11434"
-    } else {
-        api_base
-    };
-    let url = format!("{}/api/tags", base.trim_end_matches('/'));
-    let mut req = client.get(url);
-    if !api_key.is_empty() {
-        req = req.bearer_auth(api_key);
-    }
-    let resp = req.send().await.map_err(|e| LlmError(e.to_string()))?;
-    error_for_status(resp).await?;
-    Ok(())
+    list_models(provider, transport, api_base, api_key, timeout_secs)
+        .await
+        .map(|_| ())
 }
 
 /// Installed models, live from the provider. Only Ollama exposes a keyless
 /// listing (`/api/tags`); other transports return empty and the UI falls back
 /// to the static suggestions.
 pub async fn list_models(
+    provider: &str,
     transport: Transport,
     api_base: &str,
     api_key: &str,
@@ -883,26 +1063,31 @@ pub async fn list_models(
     if transport != Transport::Ollama {
         return Ok(Vec::new());
     }
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(timeout_secs))
-        .build()
-        .map_err(|e| LlmError(e.to_string()))?;
     let base = if api_base.is_empty() {
         "http://localhost:11434"
     } else {
         api_base
     };
+    let ctx = ErrCtx {
+        provider,
+        api_base: base,
+        timeout_secs,
+    };
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(timeout_secs))
+        .build()
+        .map_err(|e| LlmError(e.to_string()))?;
     let url = format!("{}/api/tags", base.trim_end_matches('/'));
     let mut req = client.get(url);
     if !api_key.is_empty() {
         req = req.bearer_auth(api_key);
     }
-    let resp = req.send().await.map_err(|e| LlmError(e.to_string()))?;
-    let v: Value = error_for_status(resp)
+    let resp = req.send().await.map_err(|e| ctx.transport(&e))?;
+    let v: Value = error_for_status(resp, ctx)
         .await?
         .json()
         .await
-        .map_err(|e| LlmError(e.to_string()))?;
+        .map_err(|e| ctx.transport(&e))?;
     let mut models: Vec<String> = v
         .get("models")
         .and_then(Value::as_array)
@@ -956,6 +1141,28 @@ pub async fn pull_model(
 ) -> Result<(), LlmError> {
     use crate::state::ModelProgress;
 
+    // Every failure must land in `progress`: the frontend polls it and would
+    // otherwise show "Pulling… 0 MB" forever.
+    let result = pull_model_inner(api_base, model, progress).await;
+    match &result {
+        Ok(()) => ModelProgress::set(progress, "ready", 0, 0),
+        Err(e) => ModelProgress::set_error(progress, friendly_llm_error(&e.0)),
+    }
+    result
+}
+
+async fn pull_model_inner(
+    api_base: &str,
+    model: &str,
+    progress: &std::sync::Arc<std::sync::Mutex<crate::state::ModelProgress>>,
+) -> Result<(), LlmError> {
+    use crate::state::ModelProgress;
+
+    let ctx = ErrCtx {
+        provider: "ollama",
+        api_base,
+        timeout_secs: 10,
+    };
     // No overall .timeout(): a large model pull can run for many minutes; only
     // bound the initial connect so an unreachable daemon fails fast.
     let client = reqwest::Client::builder()
@@ -969,15 +1176,14 @@ pub async fn pull_model(
         .json(&body)
         .send()
         .await
-        .map_err(|e| LlmError(e.to_string()))?;
-    let resp = error_for_status(resp).await?;
+        .map_err(|e| ctx.transport(&e))?;
+    let resp = error_for_status(resp, ctx).await?;
 
     ModelProgress::set(progress, "pulling", 0, 0);
     let mut stream = resp.bytes_stream();
     let mut buf: Vec<u8> = Vec::new();
-    let mut succeeded = false;
-    'outer: while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| LlmError(e.to_string()))?;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| ctx.transport(&e))?;
         buf.extend_from_slice(&chunk);
         while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
             let line: Vec<u8> = buf.drain(..=pos).collect();
@@ -990,9 +1196,7 @@ pub async fn pull_model(
                 continue;
             };
             if let Some(err) = v.get("error").and_then(Value::as_str) {
-                let msg = err.to_string();
-                ModelProgress::set_error(progress, msg.clone());
-                return Err(LlmError(msg));
+                return Err(LlmError(err.to_string()));
             }
             let status = v.get("status").and_then(Value::as_str).unwrap_or("");
             let total = v.get("total").and_then(Value::as_u64).unwrap_or(0);
@@ -1001,28 +1205,25 @@ pub async fn pull_model(
                 ModelProgress::set(progress, "pulling", completed, total);
             }
             if status == "success" {
-                succeeded = true;
-                break 'outer;
+                return Ok(());
             }
         }
     }
-    if succeeded {
-        ModelProgress::set(progress, "ready", 0, 0);
-        Ok(())
-    } else {
-        let msg = "Ollama closed the connection before confirming the pull finished.".to_string();
-        ModelProgress::set_error(progress, msg.clone());
-        Err(LlmError(msg))
-    }
+    Err(LlmError(
+        "Ollama closed the connection before confirming the pull finished.".into(),
+    ))
 }
 
-async fn error_for_status(resp: reqwest::Response) -> Result<reqwest::Response, LlmError> {
+async fn error_for_status(
+    resp: reqwest::Response,
+    ctx: ErrCtx<'_>,
+) -> Result<reqwest::Response, LlmError> {
     if resp.status().is_success() {
         return Ok(resp);
     }
     let status = resp.status();
     let body = resp.text().await.unwrap_or_default();
-    Err(LlmError(format!("HTTP {status}: {}", body.trim())))
+    Err(ctx.status(status, &body))
 }
 
 // ---- transient-failure retry ----
@@ -1106,6 +1307,7 @@ fn wait_hint(headers: &reqwest::header::HeaderMap, body: &str) -> Option<f64> {
 async fn send_retrying(
     req: reqwest::RequestBuilder,
     retries: u32,
+    ctx: ErrCtx<'_>,
 ) -> Result<reqwest::Response, LlmError> {
     let mut pending = req;
     let mut attempt = 0u32;
@@ -1113,7 +1315,7 @@ async fn send_retrying(
         // Cloning must happen before send() consumes the builder; a streamed
         // body can't be cloned, and then there is nothing to retry with.
         let next = pending.try_clone();
-        let resp = pending.send().await.map_err(|e| LlmError(e.to_string()))?;
+        let resp = pending.send().await.map_err(|e| ctx.transport(&e))?;
         if resp.status().is_success() {
             return Ok(resp);
         }
@@ -1121,7 +1323,7 @@ async fn send_retrying(
         let headers = resp.headers().clone();
         let body = resp.text().await.unwrap_or_default();
         if attempt >= retries || !is_transient(status) || next.is_none() {
-            return Err(LlmError(format!("HTTP {status}: {}", body.trim())));
+            return Err(ctx.status(status, &body));
         }
         let wait = wait_hint(&headers, &body);
         // Without a hint: 1s, 2s, 4s… A hint gets a small cushion, since the
@@ -1131,7 +1333,7 @@ async fn send_retrying(
             None => f64::from(1u32 << attempt.min(5)),
         };
         if wait > MAX_WAIT_SECS {
-            return Err(LlmError(format!("HTTP {status}: {}", body.trim())));
+            return Err(ctx.status(status, &body));
         }
         attempt += 1;
         tracing::warn!(
@@ -1306,6 +1508,7 @@ mod tests {
 
     fn req_to<'a>(base: &'a str, retries: u32) -> ChatRequest<'a> {
         ChatRequest {
+            provider: "openai",
             transport: Transport::OpenAiCompat,
             api_base: base,
             api_key: "",
@@ -1345,5 +1548,175 @@ mod tests {
             r#"data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#;
         let res = parse_stream_line(Transport::Anthropic, err);
         assert!(matches!(res, Err(LlmError(m)) if m == "Overloaded"));
+    }
+
+    fn ctx(provider: &'static str, api_base: &'static str) -> ErrCtx<'static> {
+        ErrCtx {
+            provider,
+            api_base,
+            timeout_secs: 120,
+        }
+    }
+
+    #[test]
+    fn rejected_key_names_the_provider() {
+        use reqwest::StatusCode;
+        for status in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
+            let e = ctx("openai", "").status(status, r#"{"error":{"message":"bad key"}}"#);
+            assert_eq!(
+                e.0,
+                "The API key for OpenAI was rejected — check it in Settings → LLM providers."
+            );
+        }
+    }
+
+    #[test]
+    fn rate_limit_keeps_the_provider_reason() {
+        let body = r#"{"error":{"message":"You exceeded your current quota."}}"#;
+        let e = ctx("openai", "").status(reqwest::StatusCode::TOO_MANY_REQUESTS, body);
+        assert!(
+            e.0.starts_with("OpenAI is rate-limiting requests (HTTP 429)"),
+            "{}",
+            e.0
+        );
+        assert!(e.0.ends_with("You exceeded your current quota."), "{}", e.0);
+    }
+
+    #[test]
+    fn other_statuses_keep_the_body_for_friendly_mapping() {
+        let e = ctx("ollama", "http://localhost:11434").status(
+            reqwest::StatusCode::NOT_FOUND,
+            r#"{"error":"model 'llama3.2' not found"}"#,
+        );
+        assert!(e.0.starts_with("HTTP 404"), "{}", e.0);
+        assert!(friendly_llm_error(&e.0).contains("ollama pull llama3.2"));
+    }
+
+    #[test]
+    fn unreachable_ollama_points_at_install_and_settings() {
+        let local = ctx("ollama", "http://localhost:11434").unreachable();
+        assert!(local.starts_with("Ollama isn't reachable at http://localhost:11434."));
+        assert!(local.contains("ollama.com"));
+        // Cloud providers name themselves and fall back to their default base.
+        let cloud = ctx("anthropic", "").unreachable();
+        assert!(
+            cloud.starts_with("Can't reach Anthropic at https://api.anthropic.com."),
+            "{cloud}"
+        );
+    }
+
+    /// A base URL nothing listens on: bind a port, then release it.
+    async fn closed_port_base() -> String {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        drop(l);
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn refused_connection_becomes_unreachable_message() {
+        let base = closed_port_base().await;
+        let mut req = req_to(&base, 0);
+        req.provider = "ollama";
+        req.transport = Transport::Ollama;
+        let err = chat(&req, false).await.unwrap_err();
+        assert!(
+            err.0
+                .starts_with(&format!("Ollama isn't reachable at {base}")),
+            "{}",
+            err.0
+        );
+    }
+
+    #[tokio::test]
+    async fn silent_server_becomes_timeout_message() {
+        // Accepts connections but never answers.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((sock, _)) = listener.accept().await {
+                held.push(sock);
+            }
+        });
+        let mut req = req_to(&base, 0);
+        req.timeout_secs = 1;
+        let err = chat(&req, false).await.unwrap_err();
+        assert!(
+            err.0.starts_with("OpenAI didn't respond within 1 seconds"),
+            "{}",
+            err.0
+        );
+    }
+
+    #[tokio::test]
+    async fn stream_outlives_the_timeout_while_tokens_keep_coming() {
+        // Three chunks 600 ms apart: 1.8 s in total, but never 1 s of silence.
+        let app = axum::Router::new().route(
+            "/chat/completions",
+            axum::routing::post(|| async {
+                let chunks = futures_util::stream::unfold(0u8, |i| async move {
+                    if i > 0 {
+                        tokio::time::sleep(Duration::from_millis(600)).await;
+                    }
+                    let line = match i {
+                        0..=2 => format!(
+                            "data: {{\"choices\":[{{\"delta\":{{\"content\":\"t{i}\"}}}}]}}\n\n"
+                        ),
+                        3 => "data: [DONE]\n\n".to_string(),
+                        _ => return None,
+                    };
+                    Some((Ok::<_, std::convert::Infallible>(line), i + 1))
+                });
+                axum::body::Body::from_stream(chunks)
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut req = req_to(&base, 0);
+        req.timeout_secs = 1;
+        assert_eq!(chat_stream(&req, |_| {}).await.unwrap(), "t0t1t2");
+    }
+
+    #[test]
+    fn empty_model_is_rejected_unless_optional() {
+        let conn = crate::db::open_in_memory().unwrap();
+        upsert_key(&conn, "openrouter", "sk-test", "", "").unwrap();
+        let cfg = HashMap::new();
+        let err = resolve(&conn, &cfg, Some("openrouter"), None, None)
+            .err()
+            .expect("empty model must not resolve");
+        assert!(
+            err.to_string().contains("Pick a model for OpenRouter"),
+            "{err}"
+        );
+        let ok = resolve_with(
+            &conn,
+            &cfg,
+            ResolveOpts {
+                provider: Some("openrouter"),
+                model_optional: true,
+                ..Default::default()
+            },
+        );
+        assert!(ok.is_ok());
+    }
+
+    #[test]
+    fn typed_key_overrides_the_saved_one() {
+        let conn = crate::db::open_in_memory().unwrap();
+        let cfg = HashMap::new();
+        let r = resolve_with(
+            &conn,
+            &cfg,
+            ResolveOpts {
+                provider: Some("openai"),
+                api_key: Some("sk-typed"),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(r.api_key, "sk-typed");
     }
 }

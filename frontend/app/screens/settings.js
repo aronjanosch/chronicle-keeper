@@ -3,7 +3,7 @@ import { html, useState, useEffect } from '../../vendor/htm-preact-standalone.mj
 import { store, setOp, openModal, setState, navigate } from '../core.js';
 import { loadConfig, saveConfig, loadLlmProviders, loadPromptTemplates, deletePromptTemplate, restorePromptDefaults, pingLlmProvider, revealPath, loadFoundrySettings, saveFoundrySettings, testFoundry, syncFoundry, loadAsrProviders } from '../actions.js';
 import { Shell, Sidebar, Topbar } from '../shell.js';
-import { Icon, Btn } from '../ui.js';
+import { Icon, Btn, OllamaHelp } from '../ui.js';
 
 function Row({ label, hint, children }) {
   return html`<div style=${{ display: 'grid', gridTemplateColumns: '220px 1fr', gap: 24, padding: '14px 0', borderBottom: '1px solid var(--rule-soft)' }}>
@@ -146,7 +146,7 @@ function CapabilitiesCard() {
       />
       <${CapabilityRow}
         label="Shell"
-        hint="run_command — a power escape-hatch for batch edits across the vault. Already asks before every run; this is a hard kill-switch on top."
+        hint="run_command — a power escape-hatch for batch edits across the world. Already asks before every run; this is a hard kill-switch on top."
         enabled=${cfg.keeper_tools_shell}
         onToggle=${() => flip('keeper_tools_shell')}
       />
@@ -197,7 +197,10 @@ function FoundryCard() {
       const payload = { server_url: f.server_url.trim(), user_id: f.user_id.trim() };
       if (f.password) payload.password = f.password; // omit to keep the stored one
       await saveFoundrySettings(payload, scopeId);
-      setF((s) => ({ ...s, password: '', password_set: s.password_set || !!s.password, own: true }));
+      // Re-read: "(saved)" must reflect the password this scope now holds,
+      // not one the form showed as inherited from the default.
+      const fresh = await loadFoundrySettings(scopeId);
+      setF((s) => ({ ...s, password: '', password_set: !!fresh.password_set, own: true }));
       setOp(scopeId ? `Bridge saved for “${world.name}”` : 'Foundry settings saved', 'done');
     } catch (e) { setOp(e.message, 'err'); } finally { setBusy(''); }
   }
@@ -281,7 +284,7 @@ function TranscriptionCard({ f, set }) {
       </select>
     </${Row}>
     ${!isCloud && html`
-    <${Row} label="Model" hint="Parakeet v3 is quantised (int8) but covers 25 languages. The fp16/fp32 entries carry full-precision weights at the cost of size, speed and language coverage.">
+    <${Row} label="Model" hint="Parakeet Ultra and v3 are quantised (int8) but cover 25 languages. The fp16/fp32 entries carry full-precision weights at the cost of size, speed and language coverage.">
       <select value=${f.transcription_model || native?.default_model} onChange=${(e) => set('transcription_model', e.target.value)} style=${inp({ width: 460, cursor: 'pointer' })}>
         ${(native?.models || []).map((m) => html`<option key=${m.id} value=${m.id}>${m.name} · ${m.precision} · ${m.languages} · ${m.download_mb} MB${m.downloaded ? ' ✓' : ''}</option>`)}
       </select>
@@ -328,7 +331,8 @@ export function SettingsScreen({ store }) {
       });
       setApiBase(store.apiBase);
       // Live reachability, Ollama-family only (other transports have no keyless probe).
-      for (const p of (store.llmProviders || []).filter((x) => x.id.startsWith('ollama'))) {
+      // A keyed provider without a key can't answer a ping — that's "No key", not "Unreachable".
+      for (const p of (store.llmProviders || []).filter((x) => x.id.startsWith('ollama') && (!x.needs_key || x.has_key))) {
         pingLlmProvider(p.id)
           .then((r) => setPings((m) => ({ ...m, [p.id]: !!r.ok })))
           .catch(() => setPings((m) => ({ ...m, [p.id]: false })));
@@ -385,8 +389,8 @@ export function SettingsScreen({ store }) {
           </${Row}>`}
         </${SettingsCard}>
 
-        <${SettingsCard} icon="sparkle" title="LLM providers" desc="Bring your own. Keys never leave this machine.">
-          <${Row} label="Default provider" hint="Pre-fills the Summarize screen.">
+        <${SettingsCard} icon="sparkle" title="LLM providers" desc="Bring your own. Keys are stored only on this machine.">
+          <${Row} label="Default provider" hint="Used for summaries, recaps, the Keeper and notes import unless you pick another.">
             <select value=${f.summary_provider} onChange=${(e) => set('summary_provider', e.target.value)} style=${inp({ width: 240, cursor: 'pointer' })}>
               ${providers.map((p) => html`<option key=${p.id} value=${p.id}>${p.name}</option>`)}
             </select>
@@ -395,7 +399,8 @@ export function SettingsScreen({ store }) {
             <input type="number" min="0" max="10" step="1" value=${f.llm_retry_attempts} onInput=${(e) => set('llm_retry_attempts', e.target.value)} style=${inp({ width: 100, fontFamily: 'var(--font-mono)' })} />
           </${Row}>
           <div style=${{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 12 }}>
-            ${providers.map((p) => html`<${ProviderCard} key=${p.id} p=${p} live=${pings[p.id]} />`)}
+            ${providers.map((p) => html`<${ProviderCard} key=${p.id} p=${p} live=${pings[p.id]} />
+              ${p.id === 'ollama' && pings.ollama === false && html`<${OllamaHelp} model=${p.default_model} />`}`)}
           </div>
         </${SettingsCard}>
 

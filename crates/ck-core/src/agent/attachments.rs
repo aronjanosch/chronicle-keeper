@@ -163,6 +163,12 @@ pub fn add_file(
     if safe.is_empty() {
         return Err(AppError::BadRequest("Attachment needs a filename.".into()));
     }
+    // Check the limit before writing, so a refused add leaves no orphan file.
+    if list(world_root, chat_id).len() >= MAX_ATTACHMENTS {
+        return Err(AppError::BadRequest(format!(
+            "Attachment limit reached ({MAX_ATTACHMENTS}). Remove one first."
+        )));
+    }
     let d = dir(world_root, chat_id);
     std::fs::create_dir_all(&d)
         .map_err(|e| AppError::Internal(anyhow::anyhow!("create attachments dir: {e}")))?;

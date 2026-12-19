@@ -11,6 +11,7 @@ import { openCampaign,
   searchVault, loadVaultTags, loadVaultDiagnostics, sniffVault, importVaultFolder, enhanceVaultPages, watchVault,
   bulkVault, saveTemplate, togglePin, loadPrefs, folderIcons } from '../actions.js';
 import { kindForFolder } from '../folderKinds.js';
+import { sanitizeHtml } from '../sanitize.js';
 import { folderGlyph } from '../folderIcons.js';
 import { openLightbox, isImagePath } from '../lightbox.js';
 import { PinnedRecent, startPageDrag } from '../pinnedPanel.js';
@@ -36,26 +37,20 @@ export function toneForKind(k) {
 }
 
 async function attachVaultFlow() {
-  let path = await pickVaultFolder();
-  if (!path) {
-    path = window.prompt('Absolute path to the vault folder for this world:');
-    if (!path) return;
-  }
-  try { await attachVault(path.trim()); }
-  catch (e) { window.alert(`Could not attach vault: ${e.message}`); }
+  const path = await pickVaultFolder('Choose the Codex folder for this world');
+  if (!path) return;
+  try { await attachVault(path.trim()); setOp('Codex folder changed', 'done'); }
+  catch (e) { setOp(`Could not use that folder: ${e.message}`, 'err'); }
 }
 
 // Copy-in import: pick a folder of .md notes (e.g. an Obsidian vault), preview
 // the page count, copy into the Codex. The source folder is never touched.
 async function importNotesFlow() {
-  let path = await pickVaultFolder();
-  if (!path) {
-    path = window.prompt('Folder to import (absolute path):');
-    if (!path) return;
-  }
+  let path = await pickVaultFolder('Choose a folder of Markdown notes');
+  if (!path) return;
   path = path.trim();
   const s = await sniffVault(path);
-  if (s && s.md_pages === 0) { window.alert('No markdown pages found in that folder.'); return; }
+  if (s && s.md_pages === 0) { setOp('No Markdown pages found in that folder.', 'err'); return; }
   const pageCount = s ? `${s.md_pages} page${s.md_pages === 1 ? '' : 's'}` : 'all pages';
   const count = s?.assets ? `${pageCount} and ${s.assets} media file${s.assets === 1 ? '' : 's'}` : pageCount;
   openModal('confirm', {
@@ -66,7 +61,7 @@ async function importNotesFlow() {
     onConfirm: async () => {
       const r = await importVaultFolder(path);
       const media = r.assets ? ` and ${r.assets} media file${r.assets === 1 ? '' : 's'}` : '';
-      window.alert(`Imported ${r.imported} page${r.imported === 1 ? '' : 's'}${media}${r.renamed ? ` (${r.renamed} renamed — name already taken)` : ''}.`);
+      setOp(`Imported ${r.imported} page${r.imported === 1 ? '' : 's'}${media}${r.renamed ? ` (${r.renamed} renamed — name already taken)` : ''}`, 'done');
     },
   });
 }
@@ -362,6 +357,7 @@ function VaultPanel({ campaign, tree, active, onOpen, act }) {
   const [renPath, setRenPath] = useState(null);
   const [tplOpen, setTplOpen] = useState(false);
   const ftsTimer = useRef(null);
+  const ftsSeq = useRef(0);
   // Inline rename (file-browser style) replaces the modal inside the tree.
   const ren = {
     path: renPath,
@@ -371,7 +367,7 @@ function VaultPanel({ campaign, tree, active, onOpen, act }) {
       setRenPath(null);
       const dest = dirOf(path) ? `${dirOf(path)}/${name}` : name;
       try { await moveVaultEntry(path, isFolder ? dest : `${dest}.md`); }
-      catch (e) { window.alert(`Rename failed: ${e.message}`); }
+      catch (e) { setOp(`Rename failed: ${e.message}`, 'err'); }
     },
   };
   const toggle = (path) => setOpenSet((s) => { const n = new Set(s); n.has(path) ? n.delete(path) : n.add(path); return n; });
@@ -388,7 +384,7 @@ function VaultPanel({ campaign, tree, active, onOpen, act }) {
     if (dirOf(item.path) === folder) return; // already there
     const dest = folder ? `${folder}/${item.name}` : item.name;
     try { await moveVaultEntry(item.path, dest); }
-    catch (e) { window.alert(`Move failed: ${e.message}`); }
+    catch (e) { setOp(`Move failed: ${e.message}`, 'err'); }
   }
   const dnd = {
     draggingPath: drag?.path, over,
@@ -412,9 +408,16 @@ function VaultPanel({ campaign, tree, active, onOpen, act }) {
   // Full-text hits (body matches) layered under the instant name matches.
   useEffect(() => {
     if (ftsTimer.current) clearTimeout(ftsTimer.current);
+    const seq = ++ftsSeq.current;
     if (query.length < 2) { setFtsHits([]); return; }
     ftsTimer.current = setTimeout(() => {
-      searchVault(query).then((hits) => setFtsHits(hits || [])).catch(() => setFtsHits([]));
+      searchVault(query)
+        .then((hits) => { if (seq === ftsSeq.current) setFtsHits(hits || []); })
+        .catch((e) => {
+          if (seq !== ftsSeq.current) return;
+          setFtsHits([]);
+          setOp(`Search failed: ${e?.message || e}`, 'err');
+        });
     }, 250);
     return () => { if (ftsTimer.current) clearTimeout(ftsTimer.current); };
   }, [query]);
@@ -444,7 +447,7 @@ function VaultPanel({ campaign, tree, active, onOpen, act }) {
 
   return html`<div style=${{ display: 'flex', flexDirection: 'column', gap: 2, flex: 1, minHeight: 0 }}>
     <div style=${{ display: 'flex', gap: 4, alignItems: 'center' }}>
-      <${SearchField} value=${q} onInput=${setQ} placeholder="Search the vault…" hint="⌘P" style=${{ flex: 1 }} />
+      <${SearchField} value=${q} onInput=${setQ} placeholder="Search the Codex…" hint="⌘P" style=${{ flex: 1 }} />
       ${query && html`<span title="Save this search" onClick=${saveCurrentSearch}
         style=${{ color: 'var(--ink-faint)', cursor: 'pointer', padding: 3, display: 'flex' }}><${Icon} name="sparkle" size=${13} /></span>`}
     </div>
@@ -467,7 +470,7 @@ function VaultPanel({ campaign, tree, active, onOpen, act }) {
                 style=${{ padding: '4px 12px 4px 27px', cursor: 'pointer', borderRadius: 5 }}>
                 <div style=${{ fontSize: 12.5, color: 'var(--ink-soft)', fontWeight: 500 }}>${h.title}</div>
                 <div style=${{ fontSize: 11, color: 'var(--ink-faint)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
-                  dangerouslySetInnerHTML=${{ __html: h.snippet }} />
+                  dangerouslySetInnerHTML=${{ __html: sanitizeHtml(h.snippet) }} />
               </div>`)}
             </div>`}
             ${matches.length === 0 && bodyHits.length === 0 && html`<div style=${{ fontSize: 12, color: 'var(--ink-faint)', fontStyle: 'italic', padding: '6px 12px' }}>No matches.</div>`}
@@ -515,7 +518,7 @@ function VaultPanel({ campaign, tree, active, onOpen, act }) {
               ${t.kind && html`<span style=${{ fontSize: 11, color: 'var(--ink-faint)', fontFamily: 'var(--font-mono)' }}>${t.kind}</span>`}
             </div>`)}
       </div>`}
-      <div onClick=${attachVaultFlow} title="Change vault folder (advanced)"
+      <div onClick=${attachVaultFlow} title="Change the Codex folder (advanced)"
         style=${{ borderTop: '1px solid var(--rule-soft)', padding: '6px 12px', display: 'flex', alignItems: 'center', gap: 7, fontSize: 11, color: 'var(--ink-faint)', fontFamily: 'var(--font-mono)', cursor: 'pointer' }}>
         <span style=${{ width: 5, height: 5, borderRadius: '50%', background: 'var(--moss)', flex: '0 0 auto' }} />
         <span style=${{ flex: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', direction: 'rtl', textAlign: 'left' }}>${campaign.vault_path}</span>
@@ -533,14 +536,14 @@ export function FileTree({ campaign, tree, active, onOpen, act }) {
     ${open ? html`<aside style=${{ width, flex: `0 0 ${width}px`, borderRight: '1px solid var(--rule)', background: 'var(--paper-deep)', padding: '10px 12px 0', display: 'flex', flexDirection: 'column', gap: 6, minHeight: 0, position: 'relative' }}>
       <${ResizeHandle} onMouseDown=${onResize} onReset=${resetWidth} />
       <div style=${{ display: 'flex', alignItems: 'center', gap: 2, padding: '2px 0 0 2px' }}>
-        <span style=${{ fontFamily: 'var(--font-display)', fontSize: 15, flex: 1 }}>Vault</span>
+        <span style=${{ fontFamily: 'var(--font-display)', fontSize: 15, flex: 1 }}>Codex</span>
         <${ActionIcon} icon="plus" title="New page" onClick=${() => act.newPage('')} />
         <${ActionIcon} icon="folder" title="New folder" onClick=${() => act.newFolder('')} />
         <${ActionIcon} icon="chev-l" title=${'Collapse panel (⌘\\)'} onClick=${() => setFlag(PANEL_OPEN, false)} />
       </div>
       <${VaultPanel} campaign=${campaign} tree=${tree} active=${active} onOpen=${onOpen} act=${act} />
     </aside>`
-    : html`<button title=${'Show vault (⌘\\)'} aria-label="Show vault" class="ck-rail-item" onClick=${() => setFlag(PANEL_OPEN, true)}
+    : html`<button title=${'Show Codex panel (⌘\\)'} aria-label="Show Codex panel" class="ck-rail-item" onClick=${() => setFlag(PANEL_OPEN, true)}
         style=${{ width: 24, flex: '0 0 24px', borderRight: '1px solid var(--rule)', background: 'var(--surface-inset)', color: 'var(--ink-muted)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
         <${Icon} name="chev-r" size=${12} /></button>`}`;
 }
@@ -567,7 +570,7 @@ function PageCard({ page, onOpen, onMenu, picked }) {
       <div style=${{ flex: 1, minWidth: 0 }}>
         <div style=${{ fontFamily: 'var(--font-display)', fontSize: 15, fontWeight: 500, color: 'var(--ink)', lineHeight: 1.2 }}>${page.title}</div>
         <div style=${{ fontSize: 11, color: 'var(--ink-faint)', marginTop: 2, display: 'flex', alignItems: 'center', gap: 5, fontFamily: 'var(--font-mono)' }}>
-          <${Icon} name="folder" size=${10} /> ${folder || 'vault root'}
+          <${Icon} name="folder" size=${10} /> ${folder || 'Codex'}
         </div>
       </div>
     </div>
@@ -764,7 +767,8 @@ function VaultView({ campaign }) {
     actions=${html`<${Btn} kind=${picking ? 'primary' : 'secondary'} size="sm" icon=${picking ? 'x' : 'check'}
       onClick=${() => (picking ? clearPick() : setPicking(true))}>${picking ? 'Done' : 'Select'}</${Btn}>`}
     overflow=${[
-      { icon: 'download', label: 'Import notes', onClick: importNotesFlow },
+      { icon: 'sparkle', label: 'Import notes with AI…', onClick: () => openModal('codexImport') },
+      { icon: 'download', label: 'Copy in a Markdown folder…', onClick: importNotesFlow },
       { icon: 'time', label: 'History', onClick: () => openModal('worldHistory') },
     ]}
     primary=${html`<${Btn} kind="primary" size="sm" icon="sparkle" onClick=${enhanceFlow}>Enhance with AI</${Btn}>`} />`;
@@ -790,7 +794,11 @@ function VaultView({ campaign }) {
       </div>
 
       ${total === 0
-        ? html`<div style=${{ marginTop: 24 }}><${Empty} icon="scroll" title="No pages yet">Create your first page or folder from the Vault panel — each page is a plain markdown file you fully own.</${Empty}></div>`
+        ? html`<div style=${{ marginTop: 24 }}><${Empty} icon="scroll" title="No pages yet">Create your first page or folder from the panel on the left — each page is a plain Markdown file you fully own.
+                <div style=${{ marginTop: 12, display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
+                  <${Btn} kind="secondary" size="sm" icon="sparkle" onClick=${() => openModal('codexImport')}>Import notes with AI</${Btn}>
+                  <${Btn} kind="ghost" size="sm" icon="download" onClick=${importNotesFlow}>Copy in a Markdown folder</${Btn}>
+                </div></${Empty}></div>`
         : view === 'tags'
           ? html`<div style=${{ marginTop: 18 }}>
               ${(store.vaultTags || []).length === 0
@@ -820,7 +828,7 @@ function VaultView({ campaign }) {
             </div>`
           : html`<div>
               <div style=${{ display: 'flex', alignItems: 'center', gap: 6, margin: '20px 0 10px', fontSize: 12.5, color: 'var(--ink-muted)' }}>
-                <span onClick=${() => setSel('')} style=${{ cursor: 'pointer', color: sel ? 'var(--burgundy)' : 'var(--ink-faint)', fontWeight: 600, letterSpacing: '0.1em', textTransform: 'uppercase', fontSize: 11 }}>Vault</span>
+                <span onClick=${() => setSel('')} style=${{ cursor: 'pointer', color: sel ? 'var(--burgundy)' : 'var(--ink-faint)', fontWeight: 600, letterSpacing: '0.1em', textTransform: 'uppercase', fontSize: 11 }}>Codex</span>
                 ${crumbs.map((part, i) => html`<span key=${i} style=${{ display: 'flex', alignItems: 'center', gap: 6 }}><${Icon} name="chev-r" size=${10} className="ck-ink-faint" /><span onClick=${() => setSel(crumbs.slice(0, i + 1).join('/'))} style=${{ cursor: 'pointer' }}>${part}</span></span>`)}
               </div>
 

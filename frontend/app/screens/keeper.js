@@ -7,6 +7,7 @@ import { Shell, Sidebar, Topbar } from '../shell.js';
 import { Icon, Spinner, Btn, SearchField } from '../ui.js';
 import {
   keeperState, patchKeeper, openChat, newChat, Conversation, sendMessage, abortRun, runSkillChat,
+  checkKeeperLlm, defaultPick, configuredProviders,
 } from '../keeperPanel.js';
 import { SkillsView } from '../keeperSkills.js';
 import { MemoryView, fetchBriefStatus } from '../keeperMemory.js';
@@ -36,6 +37,10 @@ export function KeeperScreen({ store }) {
   useEffect(() => { if (store.keeperTab) setState({ keeperTab: null }); }, []);
 
   useEffect(() => { if (cid) fetchBriefStatus(cid).then(setBrief); }, [cid, view, store.dirty_keeper]);
+  // Warn before the first message, not only after it fails.
+  const pickProvider = store.keeper?.provider || defaultPick().provider;
+  useEffect(() => { checkKeeperLlm(pickProvider); }, [pickProvider]);
+  const llmMissing = ((store.llmProviders || []).length > 0 && !configuredProviders().length) || (pickProvider === 'ollama' && store.keeperLlmDown);
 
   async function reload(select) {
     if (!cid) return;
@@ -124,6 +129,10 @@ export function KeeperScreen({ store }) {
   const emptyState = html`<div style=${{ color: 'var(--ink-faint)', fontSize: 13, padding: '36px 16px', textAlign: 'center', lineHeight: 1.7, maxWidth: 460, margin: '0 auto' }}>
     <div style=${{ fontFamily: 'var(--font-display)', fontSize: 18, color: 'var(--ink)', marginBottom: 6 }}>Ask the Keeper</div>
     The resident AI of this world — it knows your Codex and sessions, and can draft or reorganise pages with your approval.
+    ${llmMissing && !store.keeper?.chatId && html`<div style=${{ marginTop: 12, padding: '8px 12px', border: '1px solid var(--rule)', borderRadius: 6, background: 'var(--paper-deep)', color: 'var(--ink-soft)', fontSize: 12.5, lineHeight: 1.5 }}>
+      It needs a language model first, and none is reachable yet.
+      <button class="btn" style=${{ marginLeft: 8 }} onClick=${() => navigate('settings')}>Open Settings</button>
+    </div>`}
     <div style=${{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 16 }}>
       ${brief && !brief.exists && html`<button class="btn btn-primary" style=${{ justifyContent: 'flex-start' }} onClick=${() => setView('memory')}>
         <${Icon} name="book" size=${13} /> Let the Keeper read up on this world

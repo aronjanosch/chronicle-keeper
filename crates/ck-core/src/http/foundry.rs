@@ -86,7 +86,13 @@ pub async fn put_campaign_settings(
         if req.use_default == Some(true) {
             return foundry::clear_own_settings(conn, &campaign_id);
         }
-        write_scope(conn, Some(campaign_id.as_str()), &req)
+        foundry::write_own_settings(
+            conn,
+            &campaign_id,
+            req.server_url.as_deref().map(str::trim),
+            req.user_id.as_deref().map(str::trim),
+            req.password.as_deref(),
+        )
     })?;
     Ok(Json(json!({ "status": "ok" })))
 }

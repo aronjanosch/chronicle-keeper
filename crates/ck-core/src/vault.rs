@@ -322,7 +322,22 @@ pub fn move_entry(vault: &Path, from: &str, to: &str) -> AppResult<()> {
         return Err(AppError::NotFound(format!("Not found: {from}")));
     }
     if dst.exists() {
-        return Err(AppError::BadRequest(format!("Already exists: {to}")));
+        // On a case-insensitive filesystem (macOS, Windows) `Ulric.md` →
+        // `ulric.md` "exists" because it is the same file. Rename through a
+        // temporary name so the new casing actually lands.
+        let same_file = from != to
+            && matches!(
+                (src.canonicalize(), dst.canonicalize()),
+                (Ok(a), Ok(b)) if a == b
+            );
+        if !same_file {
+            return Err(AppError::BadRequest(format!("Already exists: {to}")));
+        }
+        let tmp = src.with_file_name(format!(".ck-rename-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::rename(&src, &tmp)
+            .and_then(|_| std::fs::rename(&tmp, &dst))
+            .map_err(|e| AppError::Internal(anyhow::anyhow!("rename: {e}")))?;
+        return Ok(());
     }
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent)
@@ -444,9 +459,42 @@ pub fn write_page(vault: &Path, rel: &str, content: &str) -> AppResult<Page> {
         std::fs::create_dir_all(parent)
             .map_err(|e| AppError::Internal(anyhow::anyhow!("create dir: {e}")))?;
     }
-    std::fs::write(&abs, content)
+    write_atomic(&abs, content.as_bytes())
         .map_err(|e| AppError::Internal(anyhow::anyhow!("write page: {e}")))?;
     Ok(page_from(vault, &abs, content.to_string()))
+}
+
+/// Conflict guard for page writes: `Err(Conflict)` when the file on disk no
+/// longer holds `base` (the content the caller last saw). A missing file
+/// counts as unchanged, so a deleted page can still be re-saved.
+pub fn ensure_unchanged(vault: &Path, rel: &str, base: &str) -> AppResult<()> {
+    let abs = resolve(vault, rel)?;
+    match std::fs::read_to_string(&abs) {
+        Ok(on_disk) if on_disk != base => {
+            Err(AppError::Conflict(format!("Changed on disk: {rel}")))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Write via a temp file in the same directory, then rename over the target,
+/// so a crash or full disk never leaves a half-written page behind.
+fn write_atomic(abs: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = abs.parent().unwrap_or_else(|| Path::new("."));
+    let name = abs.file_name().and_then(|n| n.to_str()).unwrap_or("page");
+    // Dot-prefixed and not `.md`, so the indexer and page tree skip it.
+    let tmp = dir.join(format!(".{name}.{}.ck-tmp", std::process::id()));
+    let result = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, abs)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 pub fn create_page(vault: &Path, title: &str, kind: &str, folder: Option<&str>) -> AppResult<Page> {
@@ -1526,6 +1574,31 @@ mod tests {
     }
 
     #[test]
+    fn write_page_is_atomic_and_guarded() {
+        let dir = std::env::temp_dir().join(format!("ck-vault-write-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        write_page(&dir, "Lore/Moon.md", "v1").unwrap();
+        write_page(&dir, "Lore/Moon.md", "v2").unwrap();
+        assert_eq!(read_page(&dir, "Lore/Moon.md").unwrap().content, "v2");
+        // No temp files left behind next to the page.
+        let names: Vec<_> = std::fs::read_dir(dir.join("Lore"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, vec!["Moon.md".to_string()]);
+
+        assert!(ensure_unchanged(&dir, "Lore/Moon.md", "v2").is_ok());
+        assert!(matches!(
+            ensure_unchanged(&dir, "Lore/Moon.md", "v1"),
+            Err(AppError::Conflict(_))
+        ));
+        // A page that no longer exists can be saved again.
+        assert!(ensure_unchanged(&dir, "Lore/Gone.md", "anything").is_ok());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn snippets_seed_once_and_list() {
         let dir = std::env::temp_dir().join(format!("ck-vault-snip-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1695,6 +1768,23 @@ mod tests {
         assert_eq!(read.summary, "Elf haven.");
         assert_eq!(list_pages(&dir).unwrap().len(), 1);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn case_only_rename_changes_the_casing() {
+        let v = tmp_vault("case-rename");
+        std::fs::write(v.join("Ulric.md"), "x").unwrap();
+        move_entry(&v, "Ulric.md", "ulric.md").unwrap();
+        let names: Vec<String> = std::fs::read_dir(&v)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["ulric.md".to_string()]);
+        // A genuinely different existing file is still refused.
+        std::fs::write(v.join("Other.md"), "y").unwrap();
+        assert!(move_entry(&v, "ulric.md", "Other.md").is_err());
+        std::fs::remove_dir_all(&v).ok();
     }
 
     fn tmp_vault(tag: &str) -> PathBuf {
